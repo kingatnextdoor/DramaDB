@@ -1,0 +1,53 @@
+# 展示站配置模板（可入库）。实际生效文件 data/config.toml 不入库。
+#
+# 本站只需要两件事：数据根在哪、wugua 密钥是什么。
+# 剧库与媒体路径一律由导入器生成的快照决定，不要在这里写死绝对路径。
+
+# ---- 数据根：默认项目根 data/，也可用 XDJ_SITE_DATA_DIR 指定 ----
+# 结构：
+#   data/catalog/active/   当前生效快照（import_site_data.py 导入）
+#   data/user/             本站人工数据（导入永不覆盖）
+
+# ---- 敏感项写在 data/config.toml（该文件不入库）----
+# wugua_key = "<Supabase anon JWT>"
+# wugua_clash = "http://127.0.0.1:7897"
+
+# ---- 可选：ED2K 库放到别的磁盘（默认 data/user/ed2k.sqlite3）----
+# ed2k_db = "D:/xdj/ed2k.sqlite3"
+
+# ---- 评论区（giscus）：默认打开，不写这段也能用 ----
+# 内置默认值就是本项目的讨论仓库：
+#   repo = "kingatnextdoor/comments"
+#   repo_id = "R_kgDOVdKt0Q"
+#   category = "General"
+#   category_id = "DIC_kwDOVdKt0c4DKAfg"
+# 想换成自己的仓库：取消下面 [giscus] 段的注释，填 https://giscus.app/ 给出的值。
+# 写了哪几项就覆盖哪几项，没写的继续用上面的默认值。
+#
+# 想彻底关掉评论区（不加载任何外部脚本）：enabled = false
+#
+# [giscus]
+# enabled = true
+# repo = "your-name/your-comments-repo"
+# repo_id = "R_kgDOxxxxxxx"
+# category = "General"
+# category_id = "DIC_kwDOxxxxxxx"
+# theme = "dark_dimmed"     # 可省，默认 dark_dimmed
+# lang = "zh-CN"            # 可省
+# mapping = "specific"      # 可省；弹层 URL 不变，只有 specific 能按剧区分讨论
+
+# ---- 环境变量（优先级高于配置文件）----
+#   XDJ_SITE_DATA_DIR   本站数据根（默认项目根 data/）
+#   XDJ_WUGUA_KEY       wugua Supabase anon JWT
+#   XDJ_WUGUA_CLASH     CDN 备用代理地址
+#   XDJ_IMPORT_SOURCE   import_site_data.py 的默认输入包目录
+#   XDJ_GISCUS_REPO / _REPO_ID / _CATEGORY / _CATEGORY_ID / _THEME / _LANG / _MAPPING
+#   XDJ_GISCUS_ENABLED  设为 0/false 关闭评论区
+#
+# ---- 不推荐使用的覆盖项 ----
+# covers_dir / videos_dir / dramas_db 及对应的 XDJ_COVERS_DIR / XDJ_VIDEOS_DIR /
+# XDJ_DRAMAS_DB 仍然有效，但会把站点重新指回外部目录、绕过快照隔离。
+# 零复制的需求已由 link 模式的目录联接解决（active/covers 直接指向爬虫产出目录）。
+# 媒体 404 时用 import_site_data.py --relink 修复，不要改这里。
+#
+# 数据格式契约见 docs/developer/DATA_CONTRACT.md。

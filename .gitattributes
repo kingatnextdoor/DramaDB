@@ -1,0 +1,31 @@
+# 换行与文本/二进制判定
+#
+# 仓库里一律存 LF；工作区按下面规则还原。cmd.exe 对 LF 结尾的 .bat 解析不稳
+# （可能吞掉最后一行或把注释尾当命令），所以批处理必须强制 CRLF。
+* text=auto eol=lf
+
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+
+# 二进制：禁止换行转换与文本 diff
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.ico binary
+*.zip binary
+*.db binary
+*.sqlite3 binary
+*.mp4 binary
+*.m4a binary
+*.woff binary
+*.woff2 binary
+
+# 图标是纯文本 SVG（体积大但可 diff）
+*.svg text eol=lf
+
+# 锁文件与生成物不参与语言统计
+demo_package/dramas.db linguist-generated=true
+demo_package/ed2k.sqlite3 linguist-generated=true
+frontend/favicon/*.svg linguist-generated=true

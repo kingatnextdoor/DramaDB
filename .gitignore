@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# 虚拟环境
+.venv/
+
+# 可编辑安装（pip install -e .）构建产物
+*.egg-info/
+
+# 展示站自有数据（快照、人工数据、敏感配置，均不入库）
+data/
+config.local.toml
+config.toml
+*.log
+
+# 编辑器
+.vscode/
+.idea/
+
+# 临时调试产物（批处理输出、端口探测日志等，下划线前缀）
+_*.txt
+_*.bat
+
+# 示例版打包工作区（embeddable 包、wheel 缓存、发布产物）
+_build/

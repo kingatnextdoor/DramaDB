@@ -1,0 +1,369 @@
+#!/usr/bin/env python3
+"""构建「开箱即用示例版」压缩包。
+
+产物：_build/DramaDB-v<版本>-win64.zip
+内容：官方 embeddable Python + 必需依赖 + 项目源码 + 预置示例数据 + 启动脚本。
+
+设计约束（见 docs/decisions/PACKAGING_PLAN.md）
+------------------------------
+- 不带在线点播：imageio_ffmpeg / cryptography / xdj_wugua 都不装。
+  示例数据的 episodes.src 全为空，点播链路不会触发。
+- Python 固定 3.13.14（3.13 系列最后一个提供 Windows 二进制的版本）。
+- 依赖用 `pip download --platform win_amd64 --abi cp313` 取 wheel 再解压，
+  不运行 embeddable 的 pip，也不需要联网装 pip。
+- 预置 data/（copy 模式导入 demo_package），用户解压即用，首次启动无需等待。
+- 绝不打包 data/config.toml（含真实 wugua_key 与爬虫库路径）。
+
+用法
+----
+    .venv\\Scripts\\python.exe tools\\build_demo_release.py
+    .venv\\Scripts\\python.exe tools\\build_demo_release.py --version 0.2.0
+    .venv\\Scripts\\python.exe tools\\build_demo_release.py --skip-zip   # 只组装目录
+
+首次运行会自动下载 embeddable 包与依赖 wheel（约 15 MB），之后走缓存。
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+import urllib.request
+import zipfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+BUILD = ROOT / "_build"
+RELEASE = BUILD / "release"
+
+PY_VERSION = "3.13.14"
+PY_ZIP_NAME = f"python-{PY_VERSION}-embed-amd64.zip"
+PY_URL = f"https://www.python.org/ftp/python/{PY_VERSION}/{PY_ZIP_NAME}"
+
+# 运行必需的依赖，版本与本仓库 .venv 对齐，避免行为漂移。
+# 不带 uvicorn[standard]（websockets/watchfiles/httptools/yaml 都用不上）。
+DEPS = [
+    "fastapi==0.165.0",
+    "uvicorn==0.55.0",
+    "pydantic==2.14.4",
+]
+
+# 进包的项目文件。根目录的 .py 全带（总共 200 KB），避免漏掉间接依赖。
+EXCLUDE_PY = {"setup.py"}
+
+LAUNCHER = r"""@echo off
+setlocal enabledelayedexpansion
+title DramaDB 示例版 - 关闭此窗口即停止服务
+set "ROOT=%~dp0"
+
+REM ---------- 已经在运行？直接开浏览器 ----------
+REM 用示例版独有的封面路径 covers/sample/ 判断，避免把本机其他
+REM 返回 {"total":...} 的服务误认成自己（纯 ASCII，无编码问题）。
+for %%P in (8098 8099 8100) do (
+    curl -s --max-time 1 "http://127.0.0.1:%%P/api/dramas?page_size=1" 2>nul | findstr /C:"covers/sample/" >nul
+    if not errorlevel 1 (
+        echo.
+        echo DramaDB 已经在 %%P 端口运行，正在打开浏览器……
+        explorer "http://127.0.0.1:%%P/"
+        ping -n 3 127.0.0.1 >nul
+        exit /b 0
+    )
+)
+
+REM ---------- 选一个空闲端口 ----------
+set "PORT="
+for %%P in (8098 8099 8100) do (
+    if not defined PORT (
+        netstat -ano | findstr /C:":%%P " | findstr /C:"LISTENING" >nul
+        if errorlevel 1 set "PORT=%%P"
+    )
+)
+if not defined PORT (
+    echo.
+    echo 端口 8098、8099、8100 都被其他程序占用了。
+    echo 请先关闭占用这些端口的程序，再重新双击本文件。
+    echo.
+    pause
+    exit /b 1
+)
+
+cd /d "%ROOT%app"
+echo.
+echo ============================================================
+echo   DramaDB 示例版
+echo.
+echo   地址：http://127.0.0.1:%PORT%/
+echo   关闭这个窗口 = 停止服务
+echo.
+echo   这是示例数据，共 40 部虚构短剧，不含真实内容。
+echo ============================================================
+echo.
+
+REM 服务起来后再开浏览器（ping 延时 3 秒，不依赖 timeout 命令）
+start "" /min cmd /c "ping -n 4 127.0.0.1 >nul & explorer http://127.0.0.1:%PORT%/"
+
+"%ROOT%python\python.exe" "%ROOT%app\api.py" --port %PORT%
+
+echo.
+echo 服务已停止。按任意键关闭窗口。
+pause >nul
+"""
+
+README_TXT = """DramaDB 示例版 —— 使用说明
+================================================
+
+这是什么
+--------
+一个在本机运行的短剧资料浏览器。自带 40 部虚构示例剧（约 1000 集），
+用来演示筛选、标签、收藏、ED2K 链接等功能。全部数据都是虚构的，
+不含任何真实内容，可以随便删改。
+
+怎么用
+------
+1. 把整个文件夹解压到你有写权限的位置（桌面、D 盘都行）。
+   不要放在 C:\\Program Files 下面，那里程序存不了收藏。
+2. 双击「启动.bat」。
+3. 稍等 2~3 秒，浏览器会自动打开。没打开就手动访问窗口里显示的地址。
+
+关闭黑色窗口 = 停止服务。下次用再双击一次即可，收藏和标签都还在。
+
+常见问题
+--------
+问：双击后弹「Windows 已保护你的电脑」？
+答：右键这个 zip 文件 → 属性 → 勾选「解除锁定」→ 确定，然后重新解压。
+
+问：杀毒软件报警？
+答：包里的 python.exe 是 Python 官方的原版文件，没有加壳、没有改过。
+   如果被拦，把它加入信任即可。
+
+问：提示端口被占用？
+答：启动脚本会自动换用 8099 或 8100。三个都被占用时，会提示你关闭
+   占用端口的程序。
+
+问：浏览器打开是空白 / 打不开？
+答：先看黑色窗口里有没有红色的报错。如果没有报错，等 5 秒刷新一次。
+
+问：能看视频吗？
+答：不能。示例版只带文字和封面，没有视频文件；详情页的分集是灰色的，
+   点了不会有反应。这是正常的。
+
+问：我的收藏存在哪？
+答：app\\data\\user\\ 目录下。想重置就删掉这个目录里的文件。
+   升级新版本时只替换 app 和 python 目录，data 目录不要动。
+
+问：能换成自己的数据吗？
+答：可以，但需要一点命令行操作。见项目文档 docs/user/DATA_IMPORT_UPGRADE.md。
+
+技术信息
+--------
+Python 3.13.14（官方 embeddable 包）+ FastAPI + 原生前端。
+服务只监听 127.0.0.1，不对局域网或公网开放。
+"""
+
+
+def log(msg: str) -> None:
+    print(f"[构建] {msg}")
+
+
+def ensure_python_zip() -> Path:
+    path = BUILD / PY_ZIP_NAME
+    if path.is_file() and path.stat().st_size > 1_000_000:
+        return path
+    BUILD.mkdir(parents=True, exist_ok=True)
+    log(f"下载 embeddable 包：{PY_URL}")
+    with urllib.request.urlopen(PY_URL, timeout=120) as resp, path.open("wb") as f:
+        shutil.copyfileobj(resp, f)
+    if path.stat().st_size < 1_000_000:
+        raise RuntimeError(f"下载失败（{path.stat().st_size} 字节），请检查网络")
+    return path
+
+
+def prepare_python(target: Path) -> None:
+    """解压 embeddable 并装依赖 wheel。"""
+    if target.exists():
+        shutil.rmtree(target)
+    log("解压 Python 运行时")
+    with zipfile.ZipFile(ensure_python_zip()) as z:
+        z.extractall(target)
+
+    # ._pth 决定 sys.path，且会屏蔽脚本目录与 PYTHONPATH：
+    # - Lib\site-packages 用于 import fastapi
+    # - ..\app 用于 import app_config / db 等项目模块
+    tag = "".join(PY_VERSION.split(".")[:2])
+    pth = target / f"python{tag}._pth"
+    pth.write_text(
+        f"python{tag}.zip\n.\nLib\\site-packages\n..\\app\n", encoding="utf-8")
+
+    wheels = download_wheels()
+    sp = target / "Lib" / "site-packages"
+    sp.mkdir(parents=True, exist_ok=True)
+    n = 0
+    for whl in sorted(wheels.glob("*.whl")):
+        with zipfile.ZipFile(whl) as z:
+            for item in z.namelist():
+                if ".data/" in item:      # console_scripts 等，用不上
+                    continue
+                z.extract(item, sp)
+        n += 1
+    log(f"安装依赖 {n} 个 wheel（{sum(p.stat().st_size for p in wheels.glob('*.whl')) / 1048576:.1f} MB 压缩）")
+
+
+def download_wheels() -> Path:
+    """下载 cp313/win_amd64 的 wheel；已有则跳过。"""
+    dest = BUILD / "wheels"
+    if dest.is_dir() and list(dest.glob("*.whl")):
+        log(f"复用已有 wheel：{len(list(dest.glob('*.whl')))} 个")
+        return dest
+    dest.mkdir(parents=True, exist_ok=True)
+    log("下载依赖 wheel（cp313 / win_amd64）")
+    cmd = [sys.executable, "-m", "pip", "download", "-q", "-d", str(dest),
+           "--only-binary=:all:", "--platform", "win_amd64",
+           "--python-version", "3.13", "--implementation", "cp",
+           "--abi", "cp313", *DEPS]
+    proc = subprocess.run(cmd, capture_output=True)
+    if proc.returncode != 0:
+        raise RuntimeError("pip download 失败：\n" + proc.stderr.decode("utf-8", "replace"))
+    return dest
+
+
+def copy_app(target: Path) -> None:
+    """复制源码与前端。"""
+    target.mkdir(parents=True, exist_ok=True)
+    for py in sorted(ROOT.glob("*.py")):
+        if py.name in EXCLUDE_PY:
+            continue
+        shutil.copy2(py, target / py.name)
+    fe_src, fe_dst = ROOT / "frontend", target / "frontend"
+    fe_dst.mkdir()
+    # 整目录照搬：vendor/hls.min.js（index.html 无条件引用）与 favicon/（图标、
+    # webmanifest）都在子目录里，漏掉就是 404 / 500。
+    for item in fe_src.iterdir():
+        if item.name == "__pycache__":
+            continue
+        if item.is_dir():
+            shutil.copytree(item, fe_dst / item.name,
+                            ignore=shutil.ignore_patterns("__pycache__"))
+        else:
+            shutil.copy2(item, fe_dst / item.name)
+    log(f"复制源码 {len(list(target.glob('*.py')))} 个 .py + frontend/"
+        f"（{len([p for p in fe_dst.iterdir()])} 个条目）")
+
+
+def build_data(target: Path) -> None:
+    """用 demo_package 生成预置数据（copy 模式，只留 active 与 user）。"""
+    tmp = BUILD / "_data_tmp"
+    if tmp.exists():
+        shutil.rmtree(tmp)
+    tmp.mkdir(parents=True)
+    env = os.environ.copy()
+    env["XDJ_SITE_DATA_DIR"] = str(tmp)
+    log("导入示例数据（copy 模式）")
+    proc = subprocess.run(
+        [sys.executable, "import_site_data.py", "--source", "demo_package",
+         "--media-mode", "copy"],
+        cwd=ROOT, env=env, capture_output=True)
+    if proc.returncode != 0:
+        raise RuntimeError("示例数据导入失败：\n"
+                           + proc.stdout.decode("utf-8", "replace")
+                           + proc.stderr.decode("utf-8", "replace"))
+
+    data = target / "data"
+    (data / "catalog").mkdir(parents=True)
+    shutil.copytree(tmp / "catalog" / "active", data / "catalog" / "active")
+    if (tmp / "user").is_dir():
+        shutil.copytree(tmp / "user", data / "user")
+
+    # 安全检查：绝不能把真实配置带进包
+    leaked = data / "config.toml"
+    if leaked.exists():
+        leaked.unlink()
+        log("已移除 data/config.toml（含敏感配置）")
+    shutil.rmtree(tmp)
+    size = sum(p.stat().st_size for p in data.rglob("*") if p.is_file())
+    log(f"预置示例数据 {size / 1024:.0f} KB")
+
+
+def write_launcher(target: Path) -> None:
+    # cmd 默认代码页 936，UTF-8 写中文会乱码 → 用 GBK
+    (target / "启动.bat").write_bytes(LAUNCHER.replace("\n", "\r\n").encode("gbk"))
+    # 记事本对 UTF-8 无 BOM 在旧系统会乱码 → 带 BOM
+    (target / "使用说明.txt").write_text(
+        README_TXT.replace("\n", "\r\n"), encoding="utf-8-sig")
+    log("写入 启动.bat（GBK）与 使用说明.txt（UTF-8 BOM）")
+
+
+def copy_license(target: Path) -> None:
+    """MIT 要求随分发附带版权与许可声明，压缩包里必须有一份。"""
+    src = ROOT / "LICENSE"
+    if not src.is_file():
+        raise RuntimeError("仓库根目录缺少 LICENSE，不能发布")
+    shutil.copy2(src, target / "LICENSE.txt")
+    log("写入 LICENSE.txt")
+
+
+def verify(target: Path) -> None:
+    """构建产物自检。"""
+    problems = []
+    must = ["python/python.exe", "app/api.py", "app/frontend/index.html",
+            "app/frontend/favicon/favicon.ico", "app/frontend/vendor/hls.min.js",
+            "app/data/catalog/active/dramas.db", "启动.bat", "使用说明.txt",
+            "LICENSE.txt"]
+    for rel in must:
+        if not (target / rel).exists():
+            problems.append(f"缺少 {rel}")
+    if (target / "app" / "data" / "config.toml").exists():
+        problems.append("data/config.toml 混入包内（含密钥，必须移除）")
+    if (target / "app" / "data" / "catalog" / "versions").exists():
+        problems.append("data/catalog/versions 不该出现在示例版")
+    if (target / "app" / ".venv").exists():
+        problems.append(".venv 混入包内")
+    for junk in target.rglob("__pycache__"):
+        shutil.rmtree(junk)
+    if problems:
+        raise RuntimeError("自检失败：\n  " + "\n  ".join(problems))
+    size = sum(p.stat().st_size for p in target.rglob("*") if p.is_file())
+    log(f"自检通过，解压后 {size / 1048576:.1f} MB / "
+        f"{sum(1 for _ in target.rglob('*') if _.is_file())} 个文件")
+
+
+def make_zip(target: Path, out: Path) -> None:
+    out.parent.mkdir(parents=True, exist_ok=True)
+    if out.exists():
+        out.unlink()
+    log(f"打包 {out.name}")
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
+        for p in sorted(target.rglob("*")):
+            if p.is_file():
+                z.write(p, p.relative_to(target.parent))
+    log(f"完成：{out}（{out.stat().st_size / 1048576:.1f} MB）")
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="构建开箱即用示例版压缩包")
+    ap.add_argument("--version", default="0.1.0", help="版本号（默认 0.1.0）")
+    ap.add_argument("--skip-zip", action="store_true", help="只组装目录，不打 zip")
+    args = ap.parse_args()
+
+    name = f"DramaDB-v{args.version}-win64"
+    target = RELEASE / name
+    if target.exists():
+        shutil.rmtree(target)
+    target.mkdir(parents=True)
+
+    prepare_python(target / "python")
+    copy_app(target / "app")
+    build_data(target / "app")
+    write_launcher(target)
+    copy_license(target)
+    verify(target)
+
+    if not args.skip_zip:
+        make_zip(target, BUILD / f"{name}.zip")
+    else:
+        log(f"目录已就绪：{target}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,32 @@
+[project]
+name = "dramadb"
+version = "0.1.0"
+description = "短剧展示站：FastAPI 只读 API + 原生单页前端（消费爬虫产出的 dramas.db）"
+readme = "README.md"
+requires-python = ">=3.13"
+dependencies = [
+    "fastapi>=0.110",
+    "uvicorn[standard]>=0.29",
+    "pydantic>=2",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=7",
+    "pytest-asyncio>=0.23",
+]
+
+[project.urls]
+Homepage = "https://github.com/kingatnextdoor/DramaDB"
+Issues = "https://github.com/kingatnextdoor/DramaDB/issues"
+Changelog = "https://github.com/kingatnextdoor/DramaDB/blob/main/CHANGELOG.md"
+Security = "https://github.com/kingatnextdoor/DramaDB/blob/main/SECURITY.md"
+
+# 在线点播（签名 URL / HLS 解密 / TS→MP4）依赖外部协议层包 xdj_wugua：它不在
+# PyPI 上、也不随本仓库分发，所以不列进依赖。playback.py 惰性导入，缺包时只有
+# 点播端点返回 503，列表 / 详情 / 标签 / 收藏 / 本地播放全部照常工作。
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+pythonpath = ["."]

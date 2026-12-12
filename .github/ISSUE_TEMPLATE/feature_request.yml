@@ -1,0 +1,62 @@
+name: 功能建议
+description: 想要某个能力、想改某个交互
+title: "[Feature] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        先说清边界：本项目是**只读展示层**，不含采集器、不含真实数据、不提供任何
+        绕过付费/版权的能力。落在这个边界内的建议都欢迎。
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: 你遇到的具体问题
+      description: 描述场景，不要直接跳到方案。「我想加个按钮」不如「我每天要找昨天更新的剧，现在得翻三页」
+      placeholder: 我每天要看当天新上架的剧，现在只能按发布时间排序再肉眼找。
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 你希望的解法
+      description: 可以给多个方案，说明取舍
+    validations:
+      required: false
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: 涉及哪块
+      options:
+        - 列表 / 筛选 / 排序 / 搜索
+        - 详情页 / 评论
+        - 收藏 / 屏蔽标签 / 标签校对
+        - 播放（本地视频 / 在线点播）
+        - ED2K 链接库
+        - 数据导入 / 同步 / 增量
+        - 打包与部署
+        - 文档
+        - 其他
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternative
+    attributes:
+      label: 现在怎么绕过去的
+      description: 有临时办法也写一下，能帮助判断优先级
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: confirm
+    attributes:
+      label: 确认
+      options:
+        - label: 这个需求不需要新增第三方依赖（或我愿意在讨论后接受）
+          required: false
+        - label: 我搜过已有 issue，没有重复
+          required: true

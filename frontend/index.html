@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>短剧库</title>
+<link rel="icon" href="favicon/favicon.ico" sizes="32x32">
+<link rel="icon" href="favicon/favicon-96x96.png" type="image/png" sizes="96x96">
+<link rel="apple-touch-icon" href="favicon/apple-touch-icon.png" sizes="180x180">
+<link rel="manifest" href="favicon/site.webmanifest">
+<meta name="theme-color" content="#0f1115">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header class="topbar">
+  <div class="topbar-inner">
+    <h1 class="logo"><a class="logo-link" href="./" title="回到首页"><img class="logo-icon" src="favicon/favicon-96x96.png" alt="" width="26" height="26" decoding="async"><span class="logo-text">短剧<span>库</span></span></a></h1>
+    <div class="chip-group" id="site-chips">
+      <button class="chip active" data-site="">全部站点</button>
+    </div>
+    <button id="btn-ed2k" class="ed2k-btn" title="ED2K 链接库管理">ED2K</button>
+    <button id="btn-tags" class="ed2k-btn" title="屏蔽标签管理：列表不显示带这些标签的剧">屏蔽标签</button>
+  </div>
+</header>
+
+<div class="toolbar">
+  <div class="toolbar-inner">
+    <div class="filter-row">
+      <div class="search-box">
+        <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search" type="search" placeholder="搜索剧名、简介、标签…" autocomplete="off">
+        <button id="search-clear" class="clear-btn" hidden aria-label="清除">×</button>
+      </div>
+      <select id="sort" class="sort-select" aria-label="排序">
+        <option value="views">最多播放</option>
+        <option value="publish">最新发布</option>
+        <option value="episode">集数排序</option>
+        <option value="fav">最近收藏</option>
+        <option value="title">标题排序</option>
+      </select>
+      <select id="order" class="sort-select" aria-label="顺序">
+        <option value="desc">降序</option>
+        <option value="asc">升序</option>
+      </select>
+      <select id="page-size" class="sort-select" aria-label="每页数量">
+        <option value="24">24 / 页</option>
+        <option value="48">48 / 页</option>
+        <option value="96">96 / 页</option>
+      </select>
+    </div>
+    <div class="filter-row onlybar" id="onlybar">
+      <button class="chip active" id="filter-reset" title="点击清除本行快捷筛选">筛选</button>
+      <button class="chip" data-only="fav" aria-pressed="false" title="只看已收藏的剧">★ 收藏</button>
+      <button class="chip" data-only="ed2k" aria-pressed="false" title="只看能搜到 ED2K 资源的剧">ED2K</button>
+      <button class="chip" data-only="local" aria-pressed="false" title="只看本地视频目录有文件的剧">有文件</button>
+      <button class="chip" data-only="new" aria-pressed="false" title="只看近 30 天上架的剧">新上架</button>
+      <button class="chip" data-only="cover" aria-pressed="false" title="只看有封面的剧">有封面</button>
+      <button class="chip" data-only="detail" aria-pressed="false" title="只看抓到了详情的剧">有详情</button>
+    </div>
+    <div class="filter-row tagbar" id="tagbar">
+      <button class="chip active" id="tag-reset" title="点击清除标签筛选">标签</button>
+      <div class="tagbar-wall" id="tag-chips"></div>
+      <button class="chip tagbar-more" id="tag-more" hidden></button>
+    </div>
+    <div class="tagbar-search" id="tagbar-search" hidden>
+      <input id="tag-search" type="search" placeholder="搜索标签…" autocomplete="off">
+      <span class="tagbar-hint" id="tagbar-hint"></span>
+    </div>
+  </div>
+</div>
+
+<main class="container">
+  <div class="result-bar"><span id="result-count"></span></div>
+  <div id="grid" class="grid"></div>
+  <div id="empty" class="empty" hidden>
+    <div class="empty-icon">🎬</div>
+    <p>没有找到符合条件的剧</p>
+    <button class="btn-reset" id="btn-reset">清除筛选</button>
+  </div>
+  <nav id="pager" class="pager" hidden>
+    <button id="prev" class="page-btn">‹ 上一页</button>
+    <span id="page-info" class="page-info"></span>
+    <button id="next" class="page-btn">下一页 ›</button>
+  </nav>
+</main>
+
+<footer class="site-footer">
+  <div class="footer-inner">
+    <span class="footer-copy">© <span id="footer-year">2026</span> DramaDB · MIT 许可</span>
+    <span class="footer-dot" aria-hidden="true">·</span>
+    <a class="footer-link" href="https://github.com/kingatnextdoor/DramaDB" target="_blank" rel="noopener noreferrer">
+      <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A7.995 7.995 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>
+      <span>GitHub</span>
+    </a>
+  </div>
+</footer>
+
+<!-- 详情弹层 -->
+<div id="modal" class="modal" hidden>
+  <div class="modal-mask" id="modal-mask"></div>
+  <div class="modal-panel">
+    <button class="modal-close" id="modal-close" aria-label="关闭">×</button>
+    <div id="modal-body" class="modal-body"></div>
+  </div>
+</div>
+
+<!-- ED2K 链接库管理弹层 -->
+<div id="ed2k-modal" class="modal" hidden>
+  <div class="modal-mask" id="ed2k-mask"></div>
+  <div class="modal-panel">
+    <div id="ed2k-body" class="modal-body"></div>
+  </div>
+</div>
+
+<!-- 屏蔽标签管理弹层 -->
+<div id="tags-modal" class="modal" hidden>
+  <div class="modal-mask" id="tags-mask"></div>
+  <div class="modal-panel">
+    <div id="tags-body" class="modal-body"></div>
+  </div>
+</div>
+
+<!-- 封面高清大图（点击详情页封面打开，全屏最顶层） -->
+<div id="lightbox" class="lightbox" hidden>
+  <img id="lightbox-img" alt="封面大图">
+  <span class="lightbox-meta" id="lightbox-meta"></span>
+  <button class="modal-close lightbox-close" id="lightbox-close" aria-label="关闭">×</button>
+</div>
+
+<!-- 筛选条被滚动收起时的浮动唤回按钮（方案 C） -->
+<button id="toolbar-pill" class="toolbar-pill" hidden title="显示筛选条">☰ 筛选</button>
+
+<script src="vendor/hls.min.js"></script>
+<script src="app.js"></script>
+<script src="ed2k.js"></script>
+<script src="tags.js"></script>
+<script src="comments.js"></script>
+</body>
+</html>

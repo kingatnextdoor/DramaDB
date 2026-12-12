@@ -1,0 +1,95 @@
+name: 问题反馈
+description: 跑不起来、页面不对、数据不对
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        先确认这几件事，能省一轮来回：
+
+        - 按 README_AI.md 的「30 秒跑起来」用 `demo_package` 能复现吗？
+          能 → 大概率是代码问题；不能 → 大概率是数据或配置问题，请把两者分开描述。
+        - 搜一下已有 issue，可能已经有人报过。
+        - **不要贴 `wugua_key`、真实站点链接或别人的个人信息。**
+
+  - type: dropdown
+    id: how
+    attributes:
+      label: 怎么用的
+      options:
+        - 源码 + 自己装 Python（start_site.bat / api.py）
+        - Release 里的 DramaDB-v*-win64.zip（自带 Python）
+        - 其他（Docker、自己接的反向代理等）
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: 版本
+      description: Release 号，或 `git rev-parse --short HEAD` 的输出
+      placeholder: v0.1.0 / 0366515
+    validations:
+      required: true
+
+  - type: input
+    id: env
+    attributes:
+      label: 环境
+      description: 操作系统 + Python 版本 + 浏览器
+      placeholder: Windows 11 26100 / Python 3.13.14 / Edge 158
+    validations:
+      required: true
+
+  - type: dropdown
+    id: data
+    attributes:
+      label: 数据来源
+      options:
+        - demo_package（仓库自带示例数据）
+        - 自己的输入包（import_site_data.py / sync.py 导入）
+        - 直接指向外部剧库（dramas_db 覆盖）
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 从启动到出问题，按顺序写；涉及筛选/排序请写清点了哪些按钮、选了哪些标签
+      placeholder: |
+        1. start_site.bat
+        2. 点「星河短剧」→ 勾选「甜宠」
+        3. 页面显示 0 部，但标签上写 6 部
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望 vs 实际
+      placeholder: |
+        期望：显示 6 部
+        实际：显示 0 部，控制台报 ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志 / 截图
+      description: 服务端窗口的输出、浏览器控制台报错、相关接口的返回（`/api/...`）。没有就写「无」
+      render: text
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: confirm
+    attributes:
+      label: 确认
+      options:
+        - label: 我确认上面没有密钥、真实站点链接或他人隐私信息
+          required: true
+        - label: 我搜过已有 issue，没有重复
+          required: true
