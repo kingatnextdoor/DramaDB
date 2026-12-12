@@ -32,6 +32,27 @@ def test_project_version_is_semver():
     assert build.VERSION_RE.match(v), f"pyproject 的 version 不是 x.y.z：{v}"
 
 
+def test_api_version_matches_pyproject():
+    """FastAPI 的 `version` 也得跟着改。
+
+    `/openapi.json` 里那个 version 是给使用者看的，和包名对不上时没人会发现
+    —— 它不会让任何东西坏掉，只会让「我装的是哪个版本」变成猜谜。
+    """
+    import api
+
+    assert api.app.version == build.project_version()
+
+
+def test_changelog_has_section_for_current_version():
+    """当前版本在 CHANGELOG 里必须有一段——发布时 guard 会查这个。
+
+    提前在测试里查，是为了让「忘了整理 CHANGELOG」在提交时就红，
+    而不是等到打了 tag、release 工作流跑到一半才失败。
+    """
+    body = notes.section(CHANGELOG, build.project_version())
+    assert body.strip(), f"CHANGELOG 里 [{build.project_version()}] 这一段是空的"
+
+
 def test_check_version_accepts_matching():
     v = build.project_version()
     assert build.check_version(v) == v

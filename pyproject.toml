@@ -1,6 +1,6 @@
 [project]
 name = "dramadb"
-version = "0.1.0"
+version = "0.2.0"
 description = "短剧展示站：FastAPI 只读 API + 原生单页前端（消费爬虫产出的 dramas.db）"
 readme = "README.md"
 requires-python = ">=3.13"

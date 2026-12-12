@@ -108,7 +108,7 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(
     title="短剧数据 API",
     description="只读查询本站导入的统一 SQLite 数据库",
-    version="0.1.0",
+    version="0.2.0",
     lifespan=lifespan,
 )
 

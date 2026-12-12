@@ -5,6 +5,12 @@
 
 ## [Unreleased]
 
+### 计划中
+
+- Docker 镜像、ruff/black + pre-commit
+
+## [0.2.0] — 2026-12-12
+
 ### 变更
 
 - **关键词搜索改走 FTS5**：标题/简介切成重叠二字片段建索引，查询用短语还原
@@ -64,10 +70,6 @@
   `no such table`），示例包与测试夹具同步去掉。**输入库里这两样还在，本站只是
   不读**，不影响老数据。评论归属不做迁移，`term` 保持原样。
 
-### 计划中
-
-- Docker 镜像、ruff/black + pre-commit
-
 ## [0.1.0] — 2026-12-04
 
 首个公开版本。只读展示层，跑得起来的最小形态。
@@ -124,6 +126,7 @@
 - 在线点播依赖未分发的协议层包，开源版开箱只有本地播放
 - 回退只能退一步（`previous/` 只存一份）
 
-[Unreleased]: https://github.com/kingatnextdoor/DramaDB/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/kingatnextdoor/DramaDB/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/kingatnextdoor/DramaDB/releases/tag/v0.2.0
 [0.1.0]: https://github.com/kingatnextdoor/DramaDB/releases/tag/v0.1.0
 
