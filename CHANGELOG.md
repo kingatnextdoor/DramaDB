@@ -3,50 +3,7 @@
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
-## [Unreleased]
-
-### 新增
-
-- **投递箱 `data/inbox/`**：把 `delta-*.zip` 丢进去，站点启动时和运行中每 60 秒
-  自动扫描、解压、合并、归档到 `done/`，全程不停站。用户不再需要解压到指定位置、
-  也不用敲 `apply_delta.py`
-- **全量包也走投递箱**：`package-*-seqN.zip`（里面是 `dramas.db`）同样丢进
-  `data/inbox/`，站点自己换库。换库只 `os.replace` 一个文件、不 rename 目录，
-  所以**首次安装和换基线也不用停站**；覆盖前留 `dramas.db.bak`
-- 站点首次启动、还没有剧库时**同步**扫一遍投递箱再开门——解压到 `data/` 双击启动，
-  首页直接有数据
-- **换库闸门 `hotswap.py`**：Windows 上 SQLite 打开库文件不带 `FILE_SHARE_DELETE`，
-  只要有一个读句柄在，`os.replace` 就报 `WinError 5 拒绝访问`。150 并发持续读时
-  几乎不存在"零句柄"的瞬间（实测重试 20 次 × 0.25 秒全部落空）。现在读方在 `db()`
-  里登记，换库方先关闸再等登记归零，独占时间只有一次 `os.replace`
-- 绿色包预置 `app/data/inbox/放这里.txt`，让「把包放哪」看得见
-- `GET /api/data-status`：当前批次、剧数、投递箱里排队/成功/失败的数量、最近一次
-  错误。只读 manifest 和目录，数据正在替换时也能答话
-- 绿色包预置 `app/data/inbox/放这里.txt`，让「把包放哪」看得见
-- **行级版本（schema v2）**：`dramas` 加 `rev` 列，增量按 rev 逐行比较，旧包后到
-  覆盖不了新内容；配套 `graves` 墓碑表挡住"下架被旧包复活"，`applied_batches`
-  记录已应用批次。**乱序、重复投递都不再需要人工干预**
-- v1 的库第一次收到 v2 包时就地 `ALTER TABLE` 补列建表，不需要重装；
-  v1 的包仍按老规则（批次必须连续）处理，两条路径并存
-
-### 变更
-
-- `apply_delta.apply()` 返回值新增 `applied_seq_after`。原来的 `applied_seq` 是
-  **应用前**的值（dry-run 提示要用它），成功时并没有回写，调用方容易误当结果
-- v2 批次的判重从「`seq <= applied_seq`」改成「批次名在 `applied_batches` 里」——
-  乱序时 seq 已经不是水位。`applied_seq` 改为 `MAX(seq)`，只用于显示
-- `apply_delta.apply()` 返回值新增 `skipped`：包里有多少行因为 rev 更旧被跳过
-- `inbox.scan()` 的返回值把「真的换了库」和「已应用过、本轮无操作」分开：
-  `applied` 只放前者，后者进新增的 `skipped`（原先混在 `applied` 里且
-  `applied_seq` 是 None）
-- `import_site_data.py` 从用户入口降级为本地打包/排错工具；提示语按绿色包实际的
-  启动脚本名（`启动.bat` / `start_site.bat`）给
-
-### 计划中
-
-- Docker 镜像、ruff/black + pre-commit
-
-## [0.1.0] — 2026-12-12
+## [0.1.0] — 2026-12-13
 
 首个公开版本：把一份 SQLite 剧库变成能浏览、筛选、收藏的本地网站。零构建、零前端
 依赖、单进程；包里自带 40 部虚构示例剧，解压就能看。
@@ -87,6 +44,21 @@
   挂上 zip 与 `.sha256`
 - `tools/release_notes.py`：Release 正文从 CHANGELOG 对应段落生成，末尾附下载说明
   与 SHA256（不从 git log 生成）
+- **投递箱 `data/inbox/`**：把批次包丢进去，站点自己应用，全程不停站。用户不再
+  需要解压到指定位置、不用双击导入 bat、也不用敲 `apply_delta.py`
+- **全量包也走投递箱**：`package-*-seqN.zip`（里面是 `dramas.db`）同样丢进
+  `data/inbox/`，站点自己换库。换库只 `os.replace` 一个文件、不 rename 目录，
+  所以**首次安装和换基线也不用停站**；覆盖前留 `dramas.db.bak` 可回退
+- 站点首次启动、还没有剧库时**同步**扫一遍投递箱再开门——解压到 `data/` 双击启动，
+  首页直接有数据
+- `GET /api/data-status`：当前批次、剧数、投递箱里排队/成功/失败的数量、最近一次
+  错误。只读 manifest 和目录，数据正在替换时也能答话
+- **行级版本（schema v2）**：`dramas` 加 `rev` 列，增量按 rev 逐行比较，旧包后到
+  覆盖不了新内容；配套 `graves` 墓碑表挡住"下架被旧包复活"，`applied_batches`
+  记录已应用批次。**乱序、重复投递都不再需要人工干预**
+- v1 的库第一次收到 v2 包时就地 `ALTER TABLE` 补列建表，不需要重装；
+  v1 的包仍按老规则（批次必须连续）处理，两条路径并存
+- 绿色包预置 `app/data/inbox/放这里.txt`，让「把包放哪」看得见
 
 **开箱即用**
 
@@ -119,6 +91,20 @@
 - giscus 配置从代码常量改为配置文件 / 环境变量（`XDJ_GISCUS_*`），缺省值指向
   项目自带讨论仓库，可用 `enabled = false` 关闭
 - 发布包产物名去掉 `-demo`
+- **换库闸门 `hotswap.py`**：Windows 上 SQLite 打开库文件不带 `FILE_SHARE_DELETE`，
+  只要有一个读句柄在，`os.replace` 就报 `WinError 5 拒绝访问`。150 并发持续读时
+  几乎不存在"零句柄"的瞬间（实测重试 20 次 × 0.25 秒全部落空）。现在读方在 `db()`
+  里登记，换库方先关闸再等登记归零，独占时间只有一次 `os.replace`
+- `apply_delta.apply()` 返回值新增 `applied_seq_after`。原来的 `applied_seq` 是
+  **应用前**的值（dry-run 提示要用它），成功时并没有回写，调用方容易误当结果
+- v2 批次的判重从「`seq <= applied_seq`」改成「批次名在 `applied_batches` 里」——
+  乱序时 seq 已经不是水位。`applied_seq` 改为 `MAX(seq)`，只用于显示
+- `apply_delta.apply()` 返回值新增 `skipped`：包里有多少行因为 rev 更旧被跳过
+- `inbox.scan()` 的返回值把「真的换了库」和「已应用过、本轮无操作」分开：
+  `applied` 只放前者，后者进新增的 `skipped`（原先混在 `applied` 里且
+  `applied_seq` 是 None）
+- `import_site_data.py` 从用户入口降级为本地打包/排错工具；提示语按绿色包实际的
+  启动脚本名（`启动.bat` / `start_site.bat`）给
 
 ### 修复
 
@@ -167,7 +153,7 @@
   `api.py` 可用
 - 没有鉴权、默认只监听 `127.0.0.1`；暴露到局域网需自行加反向代理与认证
 - 在线点播依赖未分发的协议层包，开源版开箱只有本地播放
-- 回退只能退一步（`previous/` 只存一份）
+- 回退只能退一步：手工跑 `import_site_data.py` 时留 `previous/` 一份，走投递箱
+  换库时留 `dramas.db.bak` 一份
 
-[Unreleased]: https://github.com/kingatnextdoor/DramaDB/compare/v0.1.0...HEAD
 [0.1.0]: https://github.com/kingatnextdoor/DramaDB/releases/tag/v0.1.0
