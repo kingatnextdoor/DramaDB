@@ -5,12 +5,6 @@
 
 ## [Unreleased]
 
-### 修复
-
-- `import_site_data.py` 结束时提示的启动脚本名按实际存在的那一个来给：绿色包里叫
-  「启动.bat」，源码树里叫 `start_site.bat`。原先写死 `start_site.bat`，解压即用的
-  用户照着提示找不到文件
-
 ### 计划中
 
 - Docker 镜像、ruff/black + pre-commit
@@ -94,6 +88,9 @@
 - **绿色包的 `启动.bat` 认不出已在运行的实例**：原来探活是 curl 首页数据再找
   示例版独有的封面路径 `covers/sample/`，导入真实剧库后这个特征消失，重复双击
   会在 8099 再起一个实例。改问 `/api/health`
+- **导入完成的提示指向不存在的文件**：`import_site_data.py` 结尾写死
+  `可启动服务：start_site.bat`，而绿色包里叫「启动.bat」，解压即用的用户照着
+  提示找不到文件。改为按实际存在哪个来提示
 - `sync.py` 重写 `manifest.json` 时保留 `applied_seq` / `adopted_at`，
   热同步与跨机增量可以混用（原来热同步一次就会让下一批增量被判「跳批」）
 - 发布包构建的 wheel 缓存按依赖清单校验：锁文件升版后不再静默复用旧 wheel
