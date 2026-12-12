@@ -75,10 +75,15 @@ jobs:
           # 覆盖率门槛（fail_under，见 pyproject）只在主 job 生效：覆盖率本来
           # 就跨平台有差异（junction / 本地播放这些分支只有 Windows 会走），
           # 三格都卡会变成随机红。其余格子照样出报告，只是不判失败。
-          $cov = if ("${{ matrix.coverage }}" -eq "true") { "--cov" } else { "--cov --cov-fail-under=0" }
+          #
+          # 别拼字符串：pwsh 会把 "a b" 这种带空格的字符串**当成一个参数**传给
+          # 原生命令，pytest 拿到的就是路径 "--cov --cov-fail-under=0"
+          # （file or directory not found，0 个用例跑过）。用数组 + @splat。
+          $covArgs = @("--cov")
+          if ("${{ matrix.coverage }}" -ne "true") { $covArgs += "--cov-fail-under=0" }
           # 失败时把日志尾部打成注解：Actions 日志下载要仓库 admin 权限，
           # 注解是匿名可读的，出问题时不至于只看到一个 exit code 1
-          python -m pytest tests/ -q $cov 2>&1 | Tee-Object -FilePath pytest.log
+          python -m pytest tests/ -q @covArgs 2>&1 | Tee-Object -FilePath pytest.log
           if ($LASTEXITCODE -ne 0) {
             Get-Content pytest.log -Tail 20 | ForEach-Object { Write-Host "::error::$_" }
             exit 1
