@@ -46,12 +46,14 @@ from __future__ import annotations
 import argparse
 import json
 import sqlite3
+import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated
 
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -80,6 +82,17 @@ async def lifespan(_app: FastAPI):
     """
     import threading
 
+    # 配置里写死了 dramas_db 时，页面读的不是 catalog/active/：导入、热同步、
+    # 增量批次都不会改变页面数据。这是最容易让人误判“同步没生效”的坑，启动时点名。
+    override = xdj_config.db_path_override()
+    if override is not None:
+        print(
+            f"[警告] 剧库路径被 data/config.toml（或 XDJ_DRAMAS_DB）覆盖：{override}\n"
+            "        导入 / 热同步 / 增量批次只改 catalog/active/，页面读的是上面这个文件。\n"
+            "        想回到快照，删掉配置里的 dramas_db 那一行后重启。",
+            file=sys.stderr, flush=True,
+        )
+
     kick_ed2k_rebuild()
     threading.Thread(target=comments.comment_key_for, args=("",), daemon=True,
                      name="comment-key-prewarm").start()
@@ -96,12 +109,16 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# 本地前后端分离开发时前端常跑在另一个端口，放开同源限制；
-# 生产环境建议收窄到实际的前端域名。
-# POST/PATCH/DELETE 仅用于人工数据（ED2K 链接库、收藏文件），dramas.db 仍然只读
+# 接口返回的 JSON 体积不小（/api/tags 未压缩约 250 KB），gzip 后约 35 KB。
+app.add_middleware(GZipMiddleware, minimum_size=1024)
+
+# 本地前后端分离开发时前端常跑在另一个端口，所以放开回环地址的跨源；
+# 但**不要**用 "*"：本站只听 127.0.0.1，通配源意味着任意网页都能对你本机的
+# 收藏 / 屏蔽 / ED2K 写接口发起带预检的请求（本地 CSRF）。
+# POST/PATCH/DELETE 仅用于人工数据（ED2K 链接库、收藏文件），dramas.db 仍然只读。
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origin_regex=r"^https?://(127\.0\.0\.1|localhost)(:\d+)?$",
     allow_methods=["GET", "POST", "PATCH", "DELETE"],
     allow_headers=["*"],
 )

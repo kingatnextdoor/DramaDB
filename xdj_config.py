@@ -126,6 +126,17 @@ def db_path() -> Path:
                             active_dir() / "dramas.db")
 
 
+def db_path_override() -> Path | None:
+    """显式配置的剧库路径；没配（或配成默认快照）时返回 None。
+
+    启动时用它提示「页面读的不是 catalog/active/」，避免导入了新包却看不到变化。
+    """
+    p = _configured_path("dramas_db", ENV_DRAMAS_DB)
+    if p is None or p == (active_dir() / "dramas.db").resolve():
+        return None
+    return p
+
+
 def covers_dir() -> Path:
     """封面静态目录：优先 data/config.toml 的 covers_dir。"""
     return _configured_dir("covers_dir", ENV_COVERS_DIR, active_dir() / "covers")

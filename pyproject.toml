@@ -30,3 +30,7 @@ Security = "https://github.com/kingatnextdoor/DramaDB/blob/main/SECURITY.md"
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 pythonpath = ["."]
+# _build/ 下是发布包用的嵌入式 Python，里面有自带的 site-packages；不排掉的话
+# 裸跑 pytest 会把它们的 test_cases.py 一起收集，报 import file mismatch。
+testpaths = ["tests"]
+norecursedirs = ["_build", "_s*", "data", "versions", "node_modules", ".*"]

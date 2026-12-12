@@ -102,7 +102,10 @@ def sync(source: Path, dry_run: bool = False, retries: int = 20) -> dict:
     finally:
         tmp.unlink(missing_ok=True)
 
+    # 先继承旧 manifest 再覆盖本次字段：applied_seq / adopted_at 这些增量状态
+    # 不归热同步管，丢了会让下一批增量被判“跳批”（B 侧拒收）。
     manifest = {
+        **current,
         "schema_version": info["schema_version"],
         "imported_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "media_mode": current.get("media_mode", "link"),

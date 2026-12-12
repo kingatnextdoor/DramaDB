@@ -161,3 +161,32 @@ def test_giscus_env_overrides_config(tmp_path, monkeypatch):
     conf = xdj_config.giscus_config()
     assert conf["repo"] == "from/env"          # 环境变量优先
     assert conf["repo_id"] == "R_from_config"  # 没设的那项仍走配置文件
+
+
+def test_db_path_override_none_without_config(tmp_path, monkeypatch):
+    """没配 dramas_db 时返回 None（启动提示不该误报）。"""
+    data = tmp_path / "data"
+    data.mkdir(parents=True)
+    monkeypatch.setenv("XDJ_SITE_DATA_DIR", str(data))
+    monkeypatch.delenv("XDJ_DRAMAS_DB", raising=False)
+    assert xdj_config.db_path_override() is None
+
+
+def test_db_path_override_detects_explicit_path(tmp_path, monkeypatch):
+    """显式指向别的库时返回该路径，供启动时提示“页面读的不是快照”。"""
+    data = tmp_path / "data"
+    data.mkdir(parents=True)
+    other = tmp_path / "elsewhere" / "dramas.db"
+    monkeypatch.setenv("XDJ_SITE_DATA_DIR", str(data))
+    monkeypatch.setenv("XDJ_DRAMAS_DB", str(other))
+    assert xdj_config.db_path_override() == other.resolve()
+
+
+def test_db_path_override_ignores_default_snapshot(tmp_path, monkeypatch):
+    """配成默认快照路径等同于没配，不该触发告警。"""
+    data = tmp_path / "data"
+    data.mkdir(parents=True)
+    default = data / "catalog" / "active" / "dramas.db"
+    monkeypatch.setenv("XDJ_SITE_DATA_DIR", str(data))
+    monkeypatch.setenv("XDJ_DRAMAS_DB", str(default))
+    assert xdj_config.db_path_override() is None

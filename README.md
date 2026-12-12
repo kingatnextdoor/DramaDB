@@ -5,6 +5,7 @@
 [![Python 3.13+](https://img.shields.io/badge/python-3.13%2B-3776ab.svg)](pyproject.toml)
 
 本地版*果，你可以自建元数据库，刮削管理 CloudDrive2 本地挂载的网盘短剧视频文件。
+数据全在本地，源站失效也不影响使用。8 个站的元数据约 180MB（导入新版本时会多留一份旧快照，合计约 360MB），封面约 12GB。
 
 ![界面截图](docs/screenshot.png)
 

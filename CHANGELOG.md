@@ -5,6 +5,21 @@
 
 ## [Unreleased]
 
+### 变更
+
+- 接口响应启用 gzip（`/api/tags` 约 250 KB → 35 KB）
+- CORS 从 `*` 收紧到回环源（`127.0.0.1` / `localhost`）：任意网页不能再对本机
+  的收藏 / 屏蔽 / ED2K 写接口发起带预检的请求
+
+### 修复
+
+- `sync.py` 重写 `manifest.json` 时保留 `applied_seq` / `adopted_at`，
+  热同步与跨机增量可以混用（原来热同步一次就会让下一批增量被判“跳批”）
+
+### 新增
+
+- 启动时若 `dramas_db` 被配置覆盖，打印警告并说明“导入/增量不会影响页面数据”
+
 ### 计划中
 
 - Docker 镜像、ruff/black + pre-commit、覆盖率报告
