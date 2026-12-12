@@ -200,6 +200,37 @@ Python 3.13.14（官方 embeddable 包）+ FastAPI + 原生前端。
 服务只监听 127.0.0.1，不对局域网或公网开放。
 """
 
+INBOX_TXT = """数据更新 —— 放这里
+================================================
+
+以后收到的数据更新包（文件名形如 delta-000002.zip），直接丢进这个
+文件夹就行，不用解压、不用改名。
+
+站点会在启动时、以及运行中每 60 秒自动扫一次：
+  发现新包 → 校验 → 合并进剧库 → 把包挪到 done\\ 并写一份日志。
+
+应用期间站点照常能看，不用关窗口，刷新页面就是新数据。
+
+怎么确认生效了
+--------------
+浏览器打开：  http://127.0.0.1:8098/api/data-status
+
+看到 "applied_seq" 变成新的批次号，就是成功了。
+
+出问题了
+--------
+- 包出现在 failed\\ 里  → 包坏了或者格式不对，看同名的 .log
+- 包还留在这个文件夹里 → 批次不连续，缺了中间某一批，
+                         last_error 里会写明缺哪几批，补齐后自动继续
+- 什么都不动          → 检查这个文件夹的路径是不是 app\\data\\inbox
+
+别往里放的东西
+--------------
+dramas.db、manifest.json 这类单独的文件，或者已经解压出来的整库。
+整库替换请用数据提供方给的「导入数据.bat」——它要换整个 active 目录，
+必须停站，不属于自动更新的范围。
+"""
+
 
 def log(msg: str) -> None:
     print(f"[构建] {msg}")
@@ -368,6 +399,18 @@ def write_launcher(target: Path) -> None:
     log("写入 启动.bat（GBK）与 使用说明.txt（UTF-8 BOM）")
 
 
+def write_inbox(target: Path) -> None:
+    """预置一个空的投递箱，让「把包丢进去」这件事看得见。
+
+    不预置的话 `data/inbox` 要等第一次扫描才会出现，用户不知道该把包放哪。
+    """
+    box = target / "app" / "data" / "inbox"
+    box.mkdir(parents=True, exist_ok=True)
+    (box / "放这里.txt").write_text(
+        INBOX_TXT.replace("\n", "\r\n"), encoding="utf-8-sig")
+    log("预置投递箱 app/data/inbox")
+
+
 def copy_license(target: Path) -> None:
     """MIT 要求随分发附带版权与许可声明，压缩包里必须有一份。"""
     src = ROOT / "LICENSE"
@@ -383,7 +426,7 @@ def verify(target: Path) -> None:
     must = ["python/python.exe", "app/api.py", "app/frontend/index.html",
             "app/frontend/favicon/favicon.ico", "app/frontend/vendor/hls.min.js",
             "app/data/catalog/active/dramas.db", "启动.bat", "使用说明.txt",
-            "LICENSE.txt"]
+            "app/data/inbox/放这里.txt", "LICENSE.txt"]
     for rel in must:
         if not (target / rel).exists():
             problems.append(f"缺少 {rel}")
@@ -528,6 +571,7 @@ def main() -> int:
     copy_app(target / "app")
     build_data(target / "app")
     write_launcher(target)
+    write_inbox(target)
     copy_license(target)
     verify(target)
 

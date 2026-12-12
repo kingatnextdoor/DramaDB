@@ -30,6 +30,7 @@ SECURITY / CODE_OF_CONDUCT）。其余文档按读者分成三类放在 `docs/` 
 | 文档 | 内容 |
 |---|---|
 | [跨机增量同步方案](decisions/DELTA_SYNC_PLAN.md) | 增量批次的设计、实测体积、连续性校验 |
+| [数据交付 v2：投递即用](decisions/DATA_DELIVERY_V2.md) | 取消位置/批次/动作三个契约，改成 `data\inbox\` 自动扫描（**第 1 步已实现**） |
 | [打包方案](decisions/PACKAGING_PLAN.md) | 开箱即用 zip 的构建约束与产物清单 |
 | [开源发布评估](decisions/OPEN_SOURCE_PLAN.md) | 2026-12-04 的开源就绪度评估（历史归档） |
 

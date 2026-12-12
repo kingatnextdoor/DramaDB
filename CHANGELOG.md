@@ -5,6 +5,20 @@
 
 ## [Unreleased]
 
+### 新增
+
+- **投递箱 `data/inbox/`**：把 `delta-*.zip` 丢进去，站点启动时和运行中每 60 秒
+  自动扫描、解压、合并、归档到 `done/`，全程不停站。用户不再需要解压到指定位置、
+  也不用敲 `apply_delta.py`
+- `GET /api/data-status`：当前批次、剧数、投递箱里排队/成功/失败的数量、最近一次
+  错误。只读 manifest 和目录，数据正在替换时也能答话
+- 绿色包预置 `app/data/inbox/放这里.txt`，让「把包放哪」看得见
+
+### 变更
+
+- `apply_delta.apply()` 返回值新增 `applied_seq_after`。原来的 `applied_seq` 是
+  **应用前**的值（dry-run 提示要用它），成功时并没有回写，调用方容易误当结果
+
 ### 计划中
 
 - Docker 镜像、ruff/black + pre-commit

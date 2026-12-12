@@ -324,6 +324,9 @@ def apply(source: Path, *, dry_run: bool = False, force: bool = False,
 
         result.update({
             "changed": True,
+            # 应用成功后本地 applied_seq 就等于本批 seq。单列一个字段而不是改
+            # applied_seq——那个字段是"应用前"的值，dry-run 的提示要用它。
+            "applied_seq_after": seq,
             "covers": n_covers,
             "counts_after": counts,
             "db_sha256": new_sha,

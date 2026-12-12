@@ -64,6 +64,7 @@ import ed2k_routes
 import favorites as favstore
 import giscus
 import hidden_tags as tagblock
+import inbox
 import local_media_routes
 import playback
 import search_index
@@ -102,6 +103,10 @@ async def lifespan(_app: FastAPI):
     root = get_local_repo().media_dir
     if root and Path(root).is_dir():
         local_media_routes.start_scan(root)
+    # 投递箱：启动先扫一遍（后台，别让首个请求等解压），再挂定时扫描。
+    # 间隔由 XDJ_INBOX_INTERVAL 控制，设 0 就只扫启动那一次。
+    inbox.scan_async()
+    inbox.start_watcher()
     yield
 
 
@@ -570,6 +575,17 @@ def health():
     仍应回答"我是 DramaDB"。返回体保持纯 ASCII 且很小，方便 cmd 里 findstr。
     """
     return {"app": "dramadb", "version": app.version}
+
+
+@app.get("/api/data-status")
+def data_status():
+    """数据版本与投递箱状态：回答"我的数据到底更新到哪一批了"。
+
+    只读 manifest 和目录，不查剧库——数据正在被替换时也要能回答。
+    用户排错时最常见的问题是"包放进去了但页面没变"，这里能直接看出是
+    「还在排队」「应用失败」还是「批次不连续等着补齐」。
+    """
+    return inbox.status()
 
 
 @app.get("/api/stats")
