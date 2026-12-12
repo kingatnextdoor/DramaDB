@@ -142,3 +142,38 @@ def test_release_notes_cli_fails_without_section(tmp_path, capsys):
     rc = notes.main(["--version", "99.99.99", "--zip", str(z)])
     assert rc == 1
     assert "CHANGELOG" in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------------------
+# 启动脚本：判断「已经有实例在跑」的依据
+# ---------------------------------------------------------------------------
+
+def _launcher_code() -> str:
+    """启动脚本的可执行行（去掉 REM 注释）。
+
+    注释里会提到旧写法和它为什么失效，那是文档，不是行为——守卫只该盯真正
+    会被 cmd 执行的命令行。
+    """
+    lines = build.LAUNCHER.splitlines()
+    return "\n".join(l for l in lines if not l.strip().lower().startswith("rem"))
+
+
+def test_launcher_detects_by_health_not_by_data():
+    """探活不能依赖剧库内容。
+
+    早期写法是 curl `/api/dramas?page_size=1` 再 findstr `covers/sample/`
+    —— 那是示例版独有的封面路径。导入真实剧库后这个特征消失，启动脚本就认不出
+    已在跑的实例，重复双击会在 8099 再起一个。
+    """
+    code = _launcher_code()
+    assert "/api/health" in code
+    assert "covers/sample/" not in code, (
+        "又拿示例数据当探活特征了：导入真实剧库后它会失效")
+    assert "/api/dramas" not in code, "探活不该去读剧库（库缺失或正在替换时会误判）"
+
+
+def test_launcher_health_marker_is_ascii():
+    """findstr 在 cmd 的 GBK 代码页里比中文会失配，标记必须是纯 ASCII。"""
+    marker = "dramadb"
+    assert marker in build.LAUNCHER.lower()
+    assert all(ord(c) < 128 for c in marker)

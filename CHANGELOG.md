@@ -5,6 +5,17 @@
 
 ## [Unreleased]
 
+### 新增
+
+- `/api/health`：存活探针，返回 `{"app":"dramadb","version":"…"}`。不读数据库，
+  剧库缺失或正在被增量替换时也能答话
+
+### 修复
+
+- **绿色包的 `启动.bat` 认不出已在运行的实例**：原来探活是 curl 首页数据再找
+  示例版独有的封面路径 `covers/sample/`，导入真实剧库后这个特征消失，重复双击
+  会在 8099 再起一个实例。改问 `/api/health`
+
 ### 计划中
 
 - Docker 镜像、ruff/black + pre-commit

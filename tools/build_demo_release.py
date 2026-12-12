@@ -96,10 +96,11 @@ title DramaDB 示例版 - 关闭此窗口即停止服务
 set "ROOT=%~dp0"
 
 REM ---------- 已经在运行？直接开浏览器 ----------
-REM 用示例版独有的封面路径 covers/sample/ 判断，避免把本机其他
-REM 返回 {"total":...} 的服务误认成自己（纯 ASCII，无编码问题）。
+REM 问 /api/health 要身份标识，**不能靠数据内容**：早期用示例版独有的
+REM covers/sample/ 判断，导入真实剧库后这个路径就没了，重复双击会再起一个
+REM 实例。health 不碰数据库，库正在被增量替换时也能答话。
 for %%P in (8098 8099 8100) do (
-    curl -s --max-time 1 "http://127.0.0.1:%%P/api/dramas?page_size=1" 2>nul | findstr /C:"covers/sample/" >nul
+    curl -s --max-time 1 "http://127.0.0.1:%%P/api/health" 2>nul | findstr /C:"dramadb" >nul
     if not errorlevel 1 (
         echo.
         echo DramaDB 已经在 %%P 端口运行，正在打开浏览器……
