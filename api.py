@@ -398,16 +398,21 @@ class HiddenTagBody(BaseModel):
 @app.get("/api/tags")
 def all_tags(
     q: str | None = Query(None, max_length=50, description="按标签名包含过滤"),
+    site: Annotated[str | None, Query(
+        max_length=50, description="只统计该站的标签（首页选中站点时用）"
+    )] = None,
 ):
     """全量标签 + 各自剧数（按生效标签聚合），供标签墙 / 屏蔽选择器 / 编辑联想。
 
+    site 非空时计数只算该站的行，标签墙据此收窄；屏蔽选择器与编辑联想
+    不传 site，仍然拿全量。
     blocked 每次请求现读屏蔽清单（文件很小），屏蔽状态立即反映；
     计数部分带 mtime 缓存，31k 行全表扫描不必每次进页面都付一遍。
     返回 {total, items: [{tag, count, blocked}]}，按剧数降序、同数按名升序。
     """
     blocked = tagblock.read_hidden_tags()
     items = [{"tag": t, "count": n, "blocked": t in blocked}
-             for t, n in tag_counts()]
+             for t, n in tag_counts(site)]
     if q:
         ql = q.lower()
         items = [it for it in items if ql in it["tag"].lower()]

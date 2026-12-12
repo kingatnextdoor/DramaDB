@@ -133,6 +133,7 @@ function goHome() {
   state.page = 1;
   syncControls();
   reload();
+  loadTagWall();                   // 站点清空了，标签墙恢复全站
   window.scrollTo({ top: 0, behavior: "smooth" });
 }
 
@@ -165,21 +166,28 @@ async function loadStats() {
 }
 
 /* ---------- 标签筛选（标签墙，参考 hgdb tagbar） ----------
-   库里 1,647 个标签，全铺开噪音太大：折叠态只铺剧数 ≥5 的热门标签，
-   「展开全部」后铺全量并开放标签搜索（长尾只出现一次的标签靠搜索触达）。
-   已选标签永远置顶——折叠时也看得见（hgdb 的坑）。
+   全部站点时库里 5,000+ 个标签、长尾极碎：只铺「剧数 ≥ 2」的，只出现 1 次的不显示。
+   选中某个站后，标签已经按站收窄（/api/tags?site=），这时不再过滤剧数，
+   该站的标签全部铺出来——站内本来就不多，再砍就只剩几个了。
+   折叠态最多渲染 120 个，展开后铺达标的全量并开放标签搜索。
+   已选标签永远置顶——即使它低于阈值也看得见（否则筛选状态会凭空消失）。
    被屏蔽的标签不进墙（选了必然空列表），已选中的被屏蔽后自动摘掉。 */
-const TAG_WALL_MIN_COUNT = 5;
+const TAG_WALL_MIN_COUNT = 2;    // 只在「全部站点」时生效
 const TAG_WALL_LIMIT = 120;      // 折叠态最多渲染多少个，其余靠展开/搜索
 
 let tagWallPool = [];            // [{tag, count, blocked}]，来自 /api/tags
 let tagWallExpanded = false;
 let tagWallQuery = "";
+let tagWallToken = 0;            // 连点站点时丢弃过期响应
 
-/** 标签池变了（屏蔽、编辑保存）后重新拉取并重绘；被屏蔽的已选标签自动摘掉。 */
+/** 标签池变了（屏蔽、编辑保存、切换站点）后重新拉取并重绘；被屏蔽的已选标签自动摘掉。 */
 async function loadTagWall() {
+  const token = ++tagWallToken;
   try {
-    const data = await fetchJson("/api/tags");
+    // 选中某个站时只取该站的标签计数，标签墙跟着收窄
+    const qs = state.site ? "?site=" + encodeURIComponent(state.site) : "";
+    const data = await fetchJson("/api/tags" + qs);
+    if (token !== tagWallToken) return;      // 已经有更新的请求在路上了
     tagWallPool = data.items || [];
   } catch { return; }            // 拉失败保持现状，别把墙清空
   const blocked = new Set(tagWallPool.filter((it) => it.blocked).map((it) => it.tag));
@@ -198,16 +206,19 @@ function renderTagWall() {
   const chosen = new Set(state.tags);
   const q = tagWallQuery.trim().toLowerCase();
 
-  // 已选置顶：池里没有的（被屏蔽/刚改名）也显示，避免"选中态凭空消失"
+  // 全部站点：只留剧数 ≥2 的标签，长尾不占地方；
+  // 选中站点：标签已经是该站的子集，全部铺出来（含只出现 1 次的）
+  const minCount = state.site ? 1 : TAG_WALL_MIN_COUNT;
+  const pool = tagWallPool.filter((it) => !it.blocked && it.count >= minCount);
+  const total = pool.length;
+
+  // 已选置顶：池里没有的（被屏蔽 / 低于阈值 / 刚改名）也显示，避免"选中态凭空消失"
   const head = state.tags.map((tag) => ({ tag, count: counts.has(tag) ? counts.get(tag) : null }));
-  let rest = tagWallPool.filter((it) => !it.blocked && !chosen.has(it.tag)
+  let rest = pool.filter((it) => !chosen.has(it.tag)
     && (!q || it.tag.toLowerCase().includes(q)));
   const matched = rest.length;
   if (!tagWallExpanded) {
-    const hot = rest.filter((it) => it.count >= TAG_WALL_MIN_COUNT);
-    // 小库（示例包、刚导入几部剧）里可能一个标签都到不了阈值：退化成按剧数取前
-    // TAG_WALL_LIMIT 个。否则标签行会显示"没有匹配的标签"，看着像坏了。
-    rest = (hot.length ? hot : rest).slice(0, TAG_WALL_LIMIT);
+    rest = rest.slice(0, TAG_WALL_LIMIT);
   }
 
   const chip = (it) => {
@@ -221,13 +232,12 @@ function renderTagWall() {
     ? all.map(chip).join("")
     : `<span class="tagbar-empty">${tagWallPool.length || q ? "没有匹配的标签" : "标签加载中…"}</span>`;
 
-  const total = tagWallPool.filter((it) => !it.blocked).length;
   const more = $("#tag-more");
-  more.hidden = !tagWallPool.length;
+  more.hidden = total === 0;
   more.textContent = tagWallExpanded ? "收起" : `展开全部 ${total}`;
   more.classList.toggle("active", tagWallExpanded);
   $("#tagbar").classList.toggle("expanded", tagWallExpanded);
-  $("#tagbar").hidden = !tagWallPool.length && !state.tags.length;
+  $("#tagbar").hidden = total === 0 && state.tags.length === 0;
   $("#tagbar-search").hidden = !tagWallExpanded;
   $("#tagbar-hint").textContent = !tagWallExpanded ? ""
     : (q ? `匹配 ${matched} 个标签` : `共 ${total} 个标签`);
@@ -750,6 +760,7 @@ function bindEvents() {
     $("#site-chips .active").classList.remove("active");
     chip.classList.add("active");
     reload();
+    loadTagWall();                 // 标签墙只显示这个站的标签
   });
 
   // 标签筛选（标签墙）

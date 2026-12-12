@@ -170,3 +170,53 @@ class TestTagsCache:
         tagblock.remove_hidden_tag(tag)
         item = next(it for it in api.all_tags(q=tag)["items"] if it["tag"] == tag)
         assert item["blocked"] is False
+
+
+def test_tag_counts_scoped_to_site(tmp_stores):
+    """传 site 时只统计该站的标签（首页选中站点后标签墙收窄）。"""
+    all_items = {it["tag"]: it["count"] for it in api.all_tags(q=None, site=None)["items"]}
+    hg = {it["tag"]: it["count"] for it in api.all_tags(q=None, site="huangguoai")["items"]}
+    assert hg == {"甜宠": 1, "逆袭": 1}
+    assert all_items == {"都市": 2, "甜宠": 2, "逆袭": 2, "悬疑": 1}
+    # 两个口径分开缓存，互相不污染
+    again = {it["tag"]: it["count"] for it in api.all_tags(q=None, site=None)["items"]}
+    assert again == all_items
+
+
+def test_tag_counts_unknown_site_is_empty(tmp_stores):
+    assert api.all_tags(q=None, site="no-such-site")["items"] == []
+
+
+def test_tag_counts_site_cache_invalidates_on_edit(tmp_stores):
+    """站点口径也吃 mtime 失效：改了标签后重算，不会拿到旧的站内计数。"""
+    assert {it["tag"]: it["count"] for it in api.all_tags(q=None, site="xduanju")["items"]} \
+        == {"都市": 2, "甜宠": 1, "悬疑": 1}
+    api.drama_tags_save("xduanju:a1", api.TagEditBody(tags=["都市", "新标签"]))
+    got = {it["tag"]: it["count"] for it in api.all_tags(q=None, site="xduanju")["items"]}
+    assert got == {"都市": 2, "悬疑": 1, "新标签": 1}
+    api.drama_tags_reset("xduanju:a1")
+
+
+def test_tag_counts_scoped_to_site(tmp_stores):
+    """传 site 时只统计该站的标签（首页选中站点后标签墙收窄）。"""
+    all_items = {it["tag"]: it["count"] for it in api.all_tags(q=None, site=None)["items"]}
+    hg = {it["tag"]: it["count"] for it in api.all_tags(q=None, site="huangguoai")["items"]}
+    assert hg == {"甜宠": 1, "逆袭": 1}
+    assert all_items == {"都市": 2, "甜宠": 2, "逆袭": 2, "悬疑": 1}
+    # 两个口径分开缓存，互相不污染
+    again = {it["tag"]: it["count"] for it in api.all_tags(q=None, site=None)["items"]}
+    assert again == all_items
+
+
+def test_tag_counts_unknown_site_is_empty(tmp_stores):
+    assert api.all_tags(q=None, site="no-such-site")["items"] == []
+
+
+def test_tag_counts_site_cache_invalidates_on_edit(tmp_stores):
+    """站点口径也吃 mtime 失效：改了标签后重算，不会拿到旧的站内计数。"""
+    assert {it["tag"]: it["count"] for it in api.all_tags(q=None, site="xduanju")["items"]} \
+        == {"都市": 2, "甜宠": 1, "悬疑": 1}
+    api.drama_tags_save("xduanju:a1", api.TagEditBody(tags=["都市", "新标签"]))
+    got = {it["tag"]: it["count"] for it in api.all_tags(q=None, site="xduanju")["items"]}
+    assert got == {"都市": 2, "悬疑": 1, "新标签": 1}
+    api.drama_tags_reset("xduanju:a1")

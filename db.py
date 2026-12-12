@@ -240,7 +240,7 @@ def invalidate_ed2k_uid_cache() -> None:
 # 标签墙 / 屏蔽选择器 / 编辑联想三个消费方共用一份统计。31k 行全表扫描约
 # 100ms，按 (库路径 + mtime, 覆盖表路径 + mtime) 失效：导入新快照、人工改标签
 # 都会让 mtime 变；写端点还会主动 invalidate 兜底。
-_tags_cache: dict = {"key": None, "items": None, "lock": threading.Lock()}
+_tags_cache: dict = {"key": None, "items": None, "by_site": {}, "lock": threading.Lock()}
 
 
 def _tags_cache_key() -> tuple:
@@ -253,19 +253,36 @@ def _tags_cache_key() -> tuple:
 def invalidate_tags_cache() -> None:
     """标签统计缓存立刻失效（写标签后调用；mtime 变化时也会自动失效）。"""
     _tags_cache["key"] = None
+    _tags_cache["items"] = None
+    _tags_cache["by_site"] = {}
 
 
-def tag_counts() -> list[tuple[str, int]]:
-    """生效标签 -> 剧数，按剧数降序、同数按名升序。带 mtime 缓存。"""
+def tag_counts(site: str | None = None) -> list[tuple[str, int]]:
+    """生效标签 -> 剧数，按剧数降序、同数按名升序。带 mtime 缓存。
+
+    site 非空时只统计该站的行：首页选中某个站后，标签墙跟着收窄，
+    不会出现"点了香蕉却看到别的站才有的标签"。全站统计与各站统计分开缓存。
+    """
+    site = (site or "").strip()
     key = _tags_cache_key()
     with _tags_cache["lock"]:
-        if _tags_cache["items"] is not None and _tags_cache["key"] == key:
-            return _tags_cache["items"]
+        if _tags_cache["key"] != key:
+            _tags_cache["key"] = key
+            _tags_cache["items"] = None
+            _tags_cache["by_site"] = {}
+        hit = _tags_cache["by_site"].get(site) if site else _tags_cache["items"]
+        if hit is not None:
+            return hit
 
     edits = tagedits.read_tag_edits()
     counts: Counter[str] = Counter()
+    sql = "SELECT uid, tags FROM dramas"
+    params: tuple = ()
+    if site:
+        sql += " WHERE site = ?"
+        params = (site,)
     with db() as con:
-        for uid, raw in con.execute("SELECT uid, tags FROM dramas"):
+        for uid, raw in con.execute(sql, params):
             if uid in edits:
                 parsed = edits[uid]
             else:
@@ -281,6 +298,9 @@ def tag_counts() -> list[tuple[str, int]]:
 
     items = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
     with _tags_cache["lock"]:
-        _tags_cache["items"] = items
-        _tags_cache["key"] = key
+        if _tags_cache["key"] == key:
+            if site:
+                _tags_cache["by_site"][site] = items
+            else:
+                _tags_cache["items"] = items
     return items
