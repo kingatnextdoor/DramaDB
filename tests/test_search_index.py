@@ -27,6 +27,7 @@ import api
 import db as dbmod
 import hidden_tags as tagblock
 import search_index
+import xdj_config
 import tag_edits as tagedits
 from conftest import SAMPLE_DB as DB
 
@@ -35,6 +36,8 @@ pytestmark = pytest.mark.usefixtures("sample_catalog")
 # 下面有个 autouse fixture 把 kick_background 换成空操作（不跑真线程），
 # 专门测它的两条用例得拿这份原件。
 _REAL_KICK = search_index.kick_background
+# 同理：sample_catalog 会把 cache_dir 指到临时目录，测「目录建不出来」时要拿原件
+_REAL_CACHE_DIR = search_index.cache_dir
 
 
 # ---------------------------------------------------------------------------
@@ -290,6 +293,26 @@ def test_attach_with_broken_index_returns_false():
     """索引文件坏了（磁盘半截、被别的东西覆盖）就当没有，回落 LIKE 而不是 500。"""
     search_index.cache_dir().mkdir(parents=True, exist_ok=True)
     search_index.index_path(DB).write_bytes(b"not a database" * 100)
+
+    con = sqlite3.connect(f"file:{DB.as_posix()}?mode=ro", uri=True)
+    try:
+        assert search_index.attach(con, DB) is False
+    finally:
+        con.close()
+
+
+def test_attach_survives_unwritable_cache_dir(tmp_path, monkeypatch):
+    """缓存目录建不出来（只读安装、路径被文件占了）也要回落 LIKE，不能 500。
+
+    索引是可选加速：这里一抛 OSError，每个带 q 的请求都会挂。
+    """
+    monkeypatch.setattr(search_index, "cache_dir", _REAL_CACHE_DIR)
+    blocker = tmp_path / "blocked"
+    blocker.write_text("我是个文件，不是目录", encoding="utf-8")
+    monkeypatch.setattr(xdj_config, "data_dir", lambda: blocker)
+
+    assert search_index.cache_dir() == blocker / "cache" / "search"
+    assert search_index.is_ready(DB) is False
 
     con = sqlite3.connect(f"file:{DB.as_posix()}?mode=ro", uri=True)
     try:

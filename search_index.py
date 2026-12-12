@@ -73,9 +73,16 @@ _SCHEMA = 2
 
 
 def cache_dir() -> Path:
-    """派生物缓存目录（`data/cache/search`）。"""
+    """派生物缓存目录（`data/cache/search`）。
+
+    建不出来（只读安装、目录被占）时**不抛**：索引是可选加速，调用方随后会看到
+    「索引文件不存在」并回落 LIKE。在这里抛出去，等于让每个带 q 的请求 500。
+    """
     p = xdj_config.data_dir() / "cache" / "search"
-    p.mkdir(parents=True, exist_ok=True)
+    try:
+        p.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
     return p
 
 
