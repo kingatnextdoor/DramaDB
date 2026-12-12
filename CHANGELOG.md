@@ -5,6 +5,12 @@
 
 ## [Unreleased]
 
+### 修复
+
+- `import_site_data.py` 结束时提示的启动脚本名按实际存在的那一个来给：绿色包里叫
+  「启动.bat」，源码树里叫 `start_site.bat`。原先写死 `start_site.bat`，解压即用的
+  用户照着提示找不到文件
+
 ### 计划中
 
 - Docker 镜像、ruff/black + pre-commit

@@ -343,6 +343,22 @@ def relink() -> dict:
     return fixed
 
 
+def launcher_hint(root=None):
+    """该提示用户点哪个启动脚本。
+
+    绿色包（解压即用）里脚本名是「启动.bat」，源码树里是 start_site.bat。
+    按实际存在哪个来答，免得用户照着提示去找一个不存在的文件。
+    """
+    if root is None:
+        here = Path(__file__).resolve().parent
+        # 绿色包：<包>/app/import_site_data.py，包根在上一层
+        root = here.parent if here.name == "app" else here
+    root = Path(root)
+    if (root / "启动.bat").exists():
+        return "启动.bat"
+    return "start_site.bat"
+
+
 def main() -> int:
     p = argparse.ArgumentParser(description="导入版本化数据快照到展示站自有数据根")
     p.add_argument("--source", default=os.environ.get("XDJ_IMPORT_SOURCE", ""),
@@ -388,7 +404,8 @@ def main() -> int:
     if "user_files_copied" in result:
         print(f"  人工数据补齐: {result['user_files_copied'] or '（已存在，未覆盖）'}")
         print(f"  本站配置补齐: {result['config_keys_copied'] or '（已存在，未覆盖）'}")
-    print("  可启动服务：start_site.bat")
+    # 绿色包里的启动脚本叫「启动.bat」，源码树里叫 start_site.bat。
+    print(f"  可启动服务：{launcher_hint()}")
     return 0
 
 

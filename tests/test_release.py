@@ -177,3 +177,45 @@ def test_launcher_health_marker_is_ascii():
     marker = "dramadb"
     assert marker in build.LAUNCHER.lower()
     assert all(ord(c) < 128 for c in marker)
+
+
+def test_launcher_hint_follows_packaged_name(tmp_path):
+    """导入结束后的提示要指向真实存在的启动脚本。
+
+    绿色包里叫「启动.bat」，源码树里叫 start_site.bat。写死其中一个，
+    总有一边的用户照着提示找不到文件。
+    """
+    import import_site_data
+
+    assert import_site_data.launcher_hint(tmp_path) == "start_site.bat"
+
+    (tmp_path / "启动.bat").write_text("@echo off\n", encoding="gbk")
+    assert import_site_data.launcher_hint(tmp_path) == "启动.bat"
+
+
+def test_launcher_hint_resolves_package_root(tmp_path, monkeypatch):
+    """不传 root 时要从 __file__ 认出包根。
+
+    绿色包里模块在 <包>/app/ 下，包根得往上找一层；源码树里就在仓库根，
+    不能再往上（否则会去查仓库的父目录，撞见同名文件就误报）。
+    """
+    import import_site_data
+
+    pkg = tmp_path / "DramaDB-v0.1.0-win64"
+    (pkg / "app").mkdir(parents=True)
+    (pkg / "启动.bat").write_text("@echo off\n", encoding="gbk")
+
+    monkeypatch.setattr(import_site_data, "__file__", str(pkg / "app" / "import_site_data.py"))
+    assert import_site_data.launcher_hint() == "启动.bat"
+
+    src = tmp_path / "DramaDB"
+    src.mkdir()
+    (src / "start_site.bat").write_text("@echo off\n", encoding="gbk")
+    monkeypatch.setattr(import_site_data, "__file__", str(src / "import_site_data.py"))
+    assert import_site_data.launcher_hint() == "start_site.bat"
+
+
+def test_launcher_hint_not_hardcoded():
+    """提示语不能是写死的字符串，否则绿色包用户会被指去 start_site.bat。"""
+    code = (ROOT / "import_site_data.py").read_text(encoding="utf-8")
+    assert 'print("  可启动服务：start_site.bat")' not in code
