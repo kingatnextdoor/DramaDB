@@ -139,11 +139,6 @@ BADGES = ["热播", "高分", "推荐"]
 HIDDEN_TAG = "复仇"
 
 DDL = """
-CREATE TABLE drama_channels (
-    uid     TEXT NOT NULL,
-    channel TEXT NOT NULL,
-    PRIMARY KEY (uid, channel)
-);
 CREATE TABLE dramas (
     uid                TEXT PRIMARY KEY,
     site               TEXT NOT NULL,
@@ -165,7 +160,6 @@ CREATE TABLE dramas (
     publish_time       TEXT,
     language           TEXT,
     update_status_text TEXT,
-    channels           TEXT,
     has_detail         INTEGER NOT NULL DEFAULT 0,
     site_extras        TEXT,
     UNIQUE (site, site_drama_id)
@@ -349,8 +343,8 @@ def build_db(path: Path, samples: list[dict]) -> dict:
                 "INSERT INTO dramas (uid, site, site_drama_id, title, url, description,"
                 " category, tags, cover_local, cover_url, views_text, views_count,"
                 " score_text, badge, episode_count, episode_count_text, author,"
-                " publish_time, language, update_status_text, channels, has_detail,"
-                " site_extras) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,'{}')",
+                " publish_time, language, update_status_text, has_detail,"
+                " site_extras) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,'{}')",
                 (
                     s["uid"], s["site"], s["site_drama_id"], s["title"], s["url"],
                     s["description"], "短剧",
@@ -360,7 +354,6 @@ def build_db(path: Path, samples: list[dict]) -> dict:
                     s["score_text"], s["badge"], ep_n, f"{ep_n}集",
                     s["author"], s["publish_time"], "普通话",
                     "完结" if done else f"更新至{ep_n}集",
-                    "[]",
                 ),
             )
 
@@ -389,11 +382,6 @@ def build_db(path: Path, samples: list[dict]) -> dict:
                      dst["site_drama_id"], dst["title"], dst["url"]),
                 )
                 stats["related"] += 1
-
-        # 频道表：黄果站那种"频道"结构的示意，留两条
-        for s in samples[:4]:
-            con.execute("INSERT INTO drama_channels VALUES (?, '推荐')", (s["uid"],))
-            con.execute("INSERT INTO drama_channels VALUES (?, '精选')", (s["uid"],))
 
         con.execute(
             "INSERT INTO merge_log VALUES (?,?,?,?,?)",

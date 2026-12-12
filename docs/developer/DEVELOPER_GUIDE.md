@@ -163,7 +163,9 @@ data/
   episode_count / episode_count_text / has_detail / site_extras` 等列；
   完整列清单见 [DATA_CONTRACT.md](DATA_CONTRACT.md)。
 - `uid` 格式为 `{site}:{id}`，必须稳定。
-- `tags`、`channels` 存 JSON 数组文本，`site_extras` 存 JSON 对象。
+- `tags` 存 JSON 数组文本，`site_extras` 存 JSON 对象。
+- `channels` 列与 `drama_channels` 表本站**不读**（死链路，2026-12 删除）；输入库
+  里留着不影响，接口响应不会带这个键。详见 [DATA_CONTRACT.md](DATA_CONTRACT.md)。
 - `dramas.db` 以只读方式打开；不要指望通过网页直接改剧库。
 
 媒体模式怎么选、schema 版本升级的顺序、回退与故障处理，见

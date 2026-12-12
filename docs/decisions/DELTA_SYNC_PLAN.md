@@ -175,7 +175,7 @@ delta-000123-20261204T031500Z/
    逐个文件比对 sha256 与字节数
 2. **备副本**：`active/dramas.db` → `dramas.db.delta.tmp`（206 MB，SSD 约 1~2 秒）
 3. **合并**：在 tmp 上开**单个事务**
-   - 先按 uid 删 `episodes` / `related` / `drama_channels`（顺序：子表先于主表）
+   - 先按 uid 删 `episodes` / `related`（顺序：子表先于主表）
    - `INSERT OR REPLACE` 写 `dramas`
    - 插新的 `episodes` / `related`
    - `op = del` 的只删不插

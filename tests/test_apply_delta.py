@@ -23,7 +23,7 @@ CREATE TABLE dramas (
     cover_local TEXT, cover_url TEXT, views_text TEXT, views_count INTEGER,
     score_text TEXT, badge TEXT, episode_count INTEGER, episode_count_text TEXT,
     author TEXT, publish_time TEXT, language TEXT, update_status_text TEXT,
-    channels TEXT, has_detail INTEGER NOT NULL DEFAULT 0, site_extras TEXT,
+    has_detail INTEGER NOT NULL DEFAULT 0, site_extras TEXT,
     UNIQUE (site, site_drama_id)
 );
 CREATE TABLE episodes (
@@ -31,8 +31,6 @@ CREATE TABLE episodes (
     src TEXT, duration_text TEXT, duration_seconds INTEGER, video_id TEXT,
     PRIMARY KEY (uid, seq)
 );
-CREATE TABLE drama_channels (uid TEXT NOT NULL, channel TEXT NOT NULL,
-    PRIMARY KEY (uid, channel));
 CREATE TABLE related (
     src_uid TEXT NOT NULL, seq INTEGER NOT NULL, dst_uid TEXT, dst_site TEXT NOT NULL,
     dst_site_drama_id TEXT NOT NULL, title TEXT, url TEXT,
@@ -49,12 +47,12 @@ def _insert_drama(con, uid, title, episodes=2):
         "INSERT INTO dramas (uid, site, site_drama_id, title, url, description,"
         " category, tags, cover_local, cover_url, views_text, views_count,"
         " score_text, badge, episode_count, episode_count_text, author,"
-        " publish_time, language, update_status_text, channels, has_detail,"
-        " site_extras) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        " publish_time, language, update_status_text, has_detail,"
+        " site_extras) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (uid, site, did, title, f"https://example.invalid/{did}", "简介",
          "都市", '["都市"]', f"covers/{site}/{did}.jpg", "", "1万", 10000,
          "", "", episodes, f"{episodes}集", "作者",
-         "2026-12-01T10:00:00+08:00", "zh-CN", "更新中", "[]", 1, "{}"))
+         "2026-12-01T10:00:00+08:00", "zh-CN", "更新中", 1, "{}"))
     for s in range(1, episodes + 1):
         con.execute(
             "INSERT INTO episodes (uid, site, seq, label, title, src,"
@@ -151,7 +149,7 @@ def _drama_row(uid, title, episodes=2):
             "badge": "", "episode_count": episodes,
             "episode_count_text": f"{episodes}集", "author": "作者",
             "publish_time": "2026-12-01T10:00:00+08:00", "language": "zh-CN",
-            "update_status_text": "更新中", "channels": "[]", "has_detail": 1,
+            "update_status_text": "更新中", "has_detail": 1,
             "site_extras": "{}"}
 
 

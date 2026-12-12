@@ -322,7 +322,7 @@ def list_dramas(
 
 @app.get("/api/dramas/{uid}")
 def get_drama(uid: str):
-    """单部剧详情：全部字段 + extras + 分集 + 频道。uid 如 xduanju:4b08namz。"""
+    """单部剧详情：全部字段 + extras + 分集 + 相关推荐。uid 如 xduanju:4b08namz。"""
     with db() as con:
         row = con.execute("SELECT * FROM dramas WHERE uid = ?", (uid,)).fetchone()
         if row is None:

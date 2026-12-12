@@ -48,7 +48,7 @@ DRAMA_COLS = [
     "uid", "site", "site_drama_id", "title", "url", "description", "category",
     "tags", "cover_local", "cover_url", "views_text", "views_count",
     "score_text", "badge", "episode_count", "episode_count_text", "author",
-    "publish_time", "language", "update_status_text", "channels",
+    "publish_time", "language", "update_status_text",
     "has_detail", "site_extras",
 ]
 EP_COLS = ["uid", "site", "seq", "label", "title", "src", "duration_text",
@@ -180,10 +180,11 @@ def _merge_into(tmp_db: Path, pkg: Path, manifest: dict) -> dict:
     con = sqlite3.connect(tmp_db)
     try:
         with con:
-            # 先删子表再删主表，顺序与 merge.py 一致
+            # 先删子表再删主表，顺序与 merge.py 一致。
+            # 不碰 drama_channels：本站从不读它（实测 0 行），而且不是所有输入包
+            # 都建了这张表，跟着删反而会在老包上抛 no such table。
             for uid in affected:
                 con.execute("DELETE FROM episodes WHERE uid = ?", (uid,))
-                con.execute("DELETE FROM drama_channels WHERE uid = ?", (uid,))
                 con.execute("DELETE FROM related WHERE src_uid = ?", (uid,))
             if affected:
                 marks = ",".join("?" * len(affected))

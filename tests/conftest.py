@@ -32,25 +32,25 @@ COLUMNS = (
     "uid", "site", "title", "url", "description", "category", "tags",
     "cover_local", "cover_url", "views_text", "views_count", "score_text",
     "badge", "episode_count", "episode_count_text", "author", "publish_time",
-    "language", "update_status_text", "channels", "has_detail", "site_extras",
+    "language", "update_status_text", "has_detail", "site_extras",
 )
 
 DRAMAS = [
     ("xduanju:a1", "xduanju", "测试剧集甲", "https://example.test/a1", "简介甲", "短剧",
      _j(["都市", "甜宠"]), "covers/xduanju/a1.jpg", "", "100次", 100, "8.5",
      "", 12, "12集", "作者甲", "2026-01-01", "普通话", "完结",
-     _j(["短剧"]), 1, _j([])),
+     1, _j([])),
     ("xduanju:a2", "xduanju", "测试剧集乙", "https://example.test/a2", "简介乙", "短剧",
      _j(["都市", "悬疑"]), "", "https://example.test/a2.jpg", "90次", 90, "8.0",
      "", 24, "24集", "作者乙", "2026-01-02", "普通话", "连载",
-     _j(["短剧"]), 1, _j({})),
+     1, _j({})),
     ("huangguoai:b1", "huangguoai", "测试剧集丙", "https://example.test/b1", "简介丙", "短剧",
      _j(["甜宠", "逆袭"]), "covers/huangguoai/b1.jpg", "", "80次", 80, "7.9",
      "", 8, "8集", "作者丙", "2026-01-03", "普通话", "完结",
-     _j(["短剧"]), 1, _j({})),
+     1, _j({})),
     ("wugua:c1", "wugua", "试看剧集丁", "https://example.test/c1", "简介丁", "短剧",
      _j(["逆袭"]), "", "", "70次", 70, "7.5", "", 6, "6集", "作者丁",
-     "2026-01-04", "普通话", "完结", _j(["短剧"]), 0, _j({})),
+     "2026-01-04", "普通话", "完结", 0, _j({})),
 ]
 
 EPISODES = [

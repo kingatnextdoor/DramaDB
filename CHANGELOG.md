@@ -33,6 +33,15 @@
 - `tests/test_requirements.py`：锁文件是否跟得上 `pyproject.toml`
 - `tests/test_frontend_js.py`：前端脚本语法检查 + 纯函数用例（调 `node`，缺失时跳过）
 - `tools/gen_sites_js.py`、`tools/gen_requirements.py`：两个生成脚本
+- `tests/test_legacy_columns.py`：历史列 `channels` 不再泄漏进接口的守卫
+
+### 移除
+
+- **`channels` 字段与 `drama_channels` 表**：一条完整的死链路——真实库 38,957 行
+  全是 `'[]'`、频道表 0 行、前端从来没读过。现在接口响应不再带这个键，
+  跨机增量不再写它、也不再删频道表（不是所有输入包都建了这张表，跟着删会抛
+  `no such table`），示例包与测试夹具同步去掉。**输入库里这两样还在，本站只是
+  不读**，不影响老数据。评论归属不做迁移，`term` 保持原样。
 
 ### 计划中
 

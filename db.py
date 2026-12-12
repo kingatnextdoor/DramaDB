@@ -51,12 +51,16 @@ def row_to_drama(row: sqlite3.Row, *, with_extras: bool = True,
     edits 由调用方传入（列表场景一次读文件，避免每行都读一遍磁盘）。
     """
     d = dict(row)
-    for key in ("tags", "channels"):
-        if d.get(key):
-            try:
-                d[key] = json.loads(d[key])
-            except ValueError:
-                d[key] = []          # 脏数据不让整条记录挂掉
+    # channels 是爬虫早期给「黄果频道结构」留的字段，实测全库 38,957 行都是 '[]'，
+    # 前端从来没读过，配套的 drama_channels 表也是空的。留着只会让每个剧对象
+    # 白白多一个恒为空数组的键，还要每行多跑一次 json.loads。
+    # 输入库里这一列还在，本站只是不读——见 docs/developer/DATA_CONTRACT.md。
+    d.pop("channels", None)
+    if d.get("tags"):
+        try:
+            d["tags"] = json.loads(d["tags"])
+        except ValueError:
+            d["tags"] = []           # 脏数据不让整条记录挂掉
     d["has_detail"] = bool(d["has_detail"])
     if with_extras:
         d["extras"] = json.loads(d.pop("site_extras")) if d.get("site_extras") else {}

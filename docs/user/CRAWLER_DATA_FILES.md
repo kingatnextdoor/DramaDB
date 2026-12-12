@@ -44,13 +44,15 @@ output/package/
   - `dramas`：`uid / site / title / url / description / category / tags /
     cover_local / cover_url / views_text / views_count / score_text / badge /
     episode_count / episode_count_text / author / publish_time / language /
-    update_status_text / channels / has_detail / site_extras`
+    update_status_text / has_detail / site_extras`
   - `episodes`：`uid / seq / label / title / src / duration_text / duration_seconds / video_id`
   - `related`：`src_uid / dst_uid / seq / title / url`
 - `uid = "{site}:{site_drama_id}"`，是人工数据的关联键，**必须稳定**。
   改 uid 规则属破坏性变更，展示站的收藏与 ED2K 绑定会全部失联。
-- `tags`、`channels` 为 JSON 数组文本；`site_extras` 为 JSON 对象；
+- `tags` 为 JSON 数组文本；`site_extras` 为 JSON 对象；
   `has_detail=0` 表示只有列表数据。
+- 爬虫仍在写 `channels` 列和 `drama_channels` 表，但展示站**不读**（取值恒为
+  `'[]'`、表恒为空）。留着不影响使用，展示站只是忽略它们。
 - 爬虫写入用 `.tmp` + `os.replace` 原子替换，读方不会看到半成品或空库。
 
 ### `manifest.json`

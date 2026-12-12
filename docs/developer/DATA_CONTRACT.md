@@ -94,9 +94,14 @@ data/
   `dramas` 关键列：`uid / site / title / url / description / category / tags /
   cover_local / cover_url / views_text / views_count / score_text / badge /
   episode_count / episode_count_text / author / publish_time / language /
-  update_status_text / channels / has_detail / site_extras`。
-- `tags`、`channels` 是 JSON 数组文本；`site_extras` 是 JSON 对象；
+  update_status_text / has_detail / site_extras`。
+- `tags` 是 JSON 数组文本；`site_extras` 是 JSON 对象；
   `has_detail=0` 表示只有列表数据，前端降级渲染。
+- **`channels` 列与 `drama_channels` 表本站不读**（2026-12 删除）。爬虫侧目前
+  还在产出，取值恒为 `'[]'`、表恒为空，所以留在输入库里不影响使用；展示站既不
+  读也不写，接口响应里不会出现 `channels` 键。上游以后真要做频道功能，需要重新
+  约定，不能指望这里已经接好了。
+- 输入包里多余的列/表一律忽略，展示站只按上面这份清单取数。
 - `episodes` 列：`seq / label / title / src / duration_text / duration_seconds /
   video_id`；`related` 以 `src_uid / dst_uid / seq / title / url` 表达推荐边。
 - 展示站以 `file:...?mode=ro` 打开，误写 SQL 直接报错。
