@@ -1,0 +1,26 @@
+# 自动生成，请勿手改 —— 来源 pyproject.toml。
+# 重新生成：python tools/gen_requirements.py
+# 升级依赖：python tools/gen_requirements.py --upgrade
+#
+# 运行时依赖。环境标记（如 uvloop 的 sys_platform）由 uv --universal 写出，
+# 同一份文件在 Windows / Linux / macOS 上都可安装。
+annotated-doc==0.0.7
+annotated-types==0.8.0
+anyio==4.16.0
+click==8.5.1
+fastapi==0.168.0
+h11==0.16.0
+httptools==0.9.0
+idna==3.22
+opentelemetry-api==1.46.1
+pydantic==2.14.4
+pydantic-core==2.50.5
+python-dotenv==1.2.4
+pyyaml==6.0.4
+starlette==1.10.0
+typing-extensions==4.16.0
+typing-inspection==0.4.5
+uvicorn==0.56.0
+uvloop==0.24.0 ; platform_python_implementation != 'PyPy' and sys_platform != 'cygwin' and sys_platform != 'win32'
+watchfiles==1.3.0
+websockets==17.4

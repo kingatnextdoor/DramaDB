@@ -41,13 +41,40 @@ PY_VERSION = "3.13.14"
 PY_ZIP_NAME = f"python-{PY_VERSION}-embed-amd64.zip"
 PY_URL = f"https://www.python.org/ftp/python/{PY_VERSION}/{PY_ZIP_NAME}"
 
-# 运行必需的依赖，版本与本仓库 .venv 对齐，避免行为漂移。
-# 不带 uvicorn[standard]（websockets/watchfiles/httptools/yaml 都用不上）。
-DEPS = [
-    "fastapi==0.165.0",
-    "uvicorn==0.55.0",
-    "pydantic==2.14.4",
-]
+# 进包的依赖：版本从 requirements.txt 读，不在这里手抄。
+# 只取运行时必需的几个，不带 uvicorn[standard] 的 extras
+# （websockets/watchfiles/httptools/yaml 示例版都用不上，白占 8 MB）。
+# starlette 单独列出来是为了锁住它——它是 fastapi 的传递依赖，也是最容易
+# 被上游小版本改坏的那个，交给 pip 自由解析等于没锁。
+RELEASE_DEPS = ("fastapi", "uvicorn", "pydantic", "starlette")
+
+
+def release_deps() -> list[str]:
+    """从锁文件里取出发布包要装的依赖（带精确版本）。"""
+    lock = ROOT / "requirements.txt"
+    if not lock.is_file():
+        raise SystemExit(
+            "缺少 requirements.txt，先运行 python tools/gen_requirements.py")
+
+    pinned: dict[str, str] = {}
+    for line in lock.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        # 带环境标记的行（如 uvloop ; sys_platform != 'win32'）不要：
+        # 发布包只面向 win_amd64，这类包本来就不该进包
+        if ";" in line:
+            continue
+        name, _, version = line.partition("==")
+        if version:
+            pinned[name.strip().lower()] = version.strip()
+
+    missing = [n for n in RELEASE_DEPS if n not in pinned]
+    if missing:
+        raise SystemExit(
+            f"requirements.txt 里缺少 {missing}，锁文件可能已过期，"
+            f"先运行 python tools/gen_requirements.py")
+    return [f"{n}=={pinned[n]}" for n in RELEASE_DEPS]
 
 # 进包的项目文件。根目录的 .py 全带（总共 200 KB），避免漏掉间接依赖。
 EXCLUDE_PY = {"setup.py"}
@@ -210,20 +237,31 @@ def prepare_python(target: Path) -> None:
 
 
 def download_wheels() -> Path:
-    """下载 cp313/win_amd64 的 wheel；已有则跳过。"""
+    """下载 cp313/win_amd64 的 wheel；依赖清单没变才复用缓存。"""
     dest = BUILD / "wheels"
+    deps = release_deps()
+    stamp = dest / ".deps"
+
+    # 缓存必须按依赖清单校验：锁文件里升了版本却复用旧 wheel，
+    # 打出来的包会静默用回老版本，而日志还写着「复用已有 wheel」。
     if dest.is_dir() and list(dest.glob("*.whl")):
-        log(f"复用已有 wheel：{len(list(dest.glob('*.whl')))} 个")
-        return dest
+        if stamp.is_file() and stamp.read_text(encoding="utf-8").split() == deps:
+            log(f"复用已有 wheel：{len(list(dest.glob('*.whl')))} 个（{', '.join(deps)}）")
+            return dest
+        log("依赖清单变了，清空 wheel 缓存")
+        for whl in dest.glob("*.whl"):
+            whl.unlink()
+
     dest.mkdir(parents=True, exist_ok=True)
-    log("下载依赖 wheel（cp313 / win_amd64）")
+    log(f"下载依赖 wheel（cp313 / win_amd64）：{', '.join(deps)}")
     cmd = [sys.executable, "-m", "pip", "download", "-q", "-d", str(dest),
            "--only-binary=:all:", "--platform", "win_amd64",
            "--python-version", "3.13", "--implementation", "cp",
-           "--abi", "cp313", *DEPS]
+           "--abi", "cp313", *deps]
     proc = subprocess.run(cmd, capture_output=True)
     if proc.returncode != 0:
         raise RuntimeError("pip download 失败：\n" + proc.stderr.decode("utf-8", "replace"))
+    stamp.write_text(" ".join(deps), encoding="utf-8")
     return dest
 
 

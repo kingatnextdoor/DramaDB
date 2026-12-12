@@ -9,14 +9,9 @@ import threading
 
 import app_config
 from db import db, file_mtime
+from sites import SITE_PRIORITY, site_rank
 
 _COMMENT_CACHE = {"token": None, "map": {}, "lock": threading.Lock()}
-
-# 主 uid 的站点优先级：列表顺序即优先级，没列到的站排最后。
-# 与 frontend/app.js 的 SITE_NAMES 声明顺序保持一致（那边决定筛选条的顺序）。
-SITE_PRIORITY = ("huangguoai", "banana", "yeguo", "jiuyi",
-                 "wugua", "hub51", "huangdou", "xduanju")
-_SITE_RANK = {site: i for i, site in enumerate(SITE_PRIORITY)}
 
 
 def _build_comment_keys() -> dict:
@@ -54,7 +49,7 @@ def _build_comment_keys() -> dict:
         for cluster in clusters:
             # 主 uid：站点优先级 > 集数最全 > uid 字典序。
             # 站点优先是为了稳定：黄果有就用黄果，讨论不会因为别的站补全了集数而换地址。
-            best = sorted(cluster, key=lambda r: (_SITE_RANK.get(r["site"], len(SITE_PRIORITY)),
+            best = sorted(cluster, key=lambda r: (site_rank(r["site"]),
                                                   -(r["episode_count"] or 0),
                                                   r["uid"]))[0]["uid"]
             for r in cluster:

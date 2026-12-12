@@ -150,6 +150,12 @@ def main() -> int:
         status, body, ctype = get(f"{base}/favicon.ico")
         check(status == 200 and body and "icon" in ctype, "GET /favicon.ico", ctype)
 
+        # 这两个是 app.js 的硬依赖：404 的话页面能打开但列表永远空着，
+        # 而且不报错 —— 只看首页 HTML 是查不出来的
+        for asset in ("sites.js", "pure.js"):
+            status, body, ctype = get(f"{base}/{asset}")
+            check(status == 200 and body, f"GET /{asset}", ctype)
+
         status, body, _ = get(f"{base}/api/config")
         conf = json.loads(body)
         # 示例数据根下没有 config.toml：评论区走内置默认值，必须是打开状态

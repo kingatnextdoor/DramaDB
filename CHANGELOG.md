@@ -10,19 +10,33 @@
 - 接口响应启用 gzip（`/api/tags` 约 250 KB → 35 KB）
 - CORS 从 `*` 收紧到回环源（`127.0.0.1` / `localhost`）：任意网页不能再对本机
   的收藏 / 屏蔽 / ED2K 写接口发起带预检的请求
+- **站点清单收敛到单一来源** `sites.py`：前端 `frontend/sites.js` 由它生成，
+  `comments.py` 与 `app.js` 不再各抄一份顺序。加站点只改一处
+- **依赖锁定**：新增 `requirements.txt` / `requirements-dev.txt`（由
+  `pyproject.toml` 生成，含跨平台环境标记）。CI 与发布包都从锁文件取版本，
+  `tools/build_demo_release.py` 不再手抄依赖版本
+- **前端纯函数抽到 `frontend/pure.js`**：URL 状态解析/回写、标签墙挑选、格式化
+  从 `app.js` 移出，可在 node 里直接测（19 个用例）
+- 覆盖率基线：产品代码 66%，`fail_under = 60`
 
 ### 修复
 
 - `sync.py` 重写 `manifest.json` 时保留 `applied_seq` / `adopted_at`，
   热同步与跨机增量可以混用（原来热同步一次就会让下一批增量被判“跳批”）
+- 发布包构建的 wheel 缓存按依赖清单校验：锁文件升版后不再静默复用旧 wheel
+- 裸跑 `pytest` 不再递归进 `_build/`（此前报 17 个 import file mismatch）
 
 ### 新增
 
 - 启动时若 `dramas_db` 被配置覆盖，打印警告并说明“导入/增量不会影响页面数据”
+- `tests/test_sites.py`：站点清单与生成物的一致性校验
+- `tests/test_requirements.py`：锁文件是否跟得上 `pyproject.toml`
+- `tests/test_frontend_js.py`：前端脚本语法检查 + 纯函数用例（调 `node`，缺失时跳过）
+- `tools/gen_sites_js.py`、`tools/gen_requirements.py`：两个生成脚本
 
 ### 计划中
 
-- Docker 镜像、ruff/black + pre-commit、覆盖率报告
+- Docker 镜像、ruff/black + pre-commit
 
 ## [0.1.0] — 2026-12-04
 

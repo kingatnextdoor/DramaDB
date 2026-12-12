@@ -304,7 +304,7 @@ link 模式的目录联接失效了——通常是爬虫产出目录改名、搬
 列表、详情、标签、收藏等功能不受影响。
 
 **Q：测试需要真实数据库吗？**
-不需要。`tests/conftest.py` 会自建临时 `dramas.db`，153 个用例全部离线。
+不需要。`tests/conftest.py` 会自建临时 `dramas.db`，220 个用例全部离线。
 直接 `.venv\Scripts\python.exe -m pytest tests/ -q`。
 
 **Q：可以把 `data/` 整个删掉重来吗？**

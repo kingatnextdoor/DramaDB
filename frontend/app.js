@@ -1,12 +1,10 @@
 /* 短剧库前端：读取 /api/* 与 /covers/* 静态封面。
    筛选状态全部保留在 URL 上（参考 hgdb state.js）：复制链接即分享同一份
-   筛选结果；刷新/前进后退不丢状态。writeUrl 只写与默认值不同的项。 */
-"use strict";
+   筛选结果；刷新/前进后退不丢状态。writeUrl 只写与默认值不同的项。
 
-const DEFAULTS = { page: 1, pageSize: 48, site: "", q: "", sort: "views", order: "desc", only: [], tags: [] };
-const ONLY_KEYS = ["fav", "ed2k", "new", "cover", "detail"];
-const SORT_KEYS = ["views", "publish", "episode", "fav", "title"];
-const PAGE_SIZES = [24, 48, 96];
+   纯逻辑（URL 状态解析/回写、标签墙挑选、格式化、站点名）在 pure.js，
+   站点清单在 sites.js；index.html 保证它们在本文件之前加载。 */
+"use strict";
 
 const state = { ...DEFAULTS, only: [...DEFAULTS.only], tags: [...DEFAULTS.tags] };
 
@@ -17,34 +15,6 @@ const pager = $("#pager");
 
 /* ---------- 工具 ---------- */
 
-function fmtViews(n) {
-  if (n == null) return "";
-  if (n >= 100000000) return (n / 100000000).toFixed(1) + "亿";
-  if (n >= 10000) return (n / 10000).toFixed(1) + "万";
-  return String(n);
-}
-
-function fmtDuration(ep) {
-  if (ep.duration_text) return ep.duration_text;
-  if (ep.duration_seconds) {
-    const m = Math.floor(ep.duration_seconds / 60);
-    const s = ep.duration_seconds % 60;
-    return `${m}:${String(s).padStart(2, "0")}`;
-  }
-  return "";
-}
-
-const SITE_NAMES = {
-  huangguoai: "黄果", banana: "香蕉", yeguo: "野果", jiuyi:'91', wugua: "51pa", hub51: "51hub",
-  huangdou: "黄豆", xduanju: "X短剧",
-};
-
-function coverSrc(drama) {
-  // cover_local 形如 covers/huangguoai/10854.jpg，与 /covers 静态挂载对应；
-  // 没有本地文件时退回源站 URL
-  return drama.cover_local ? "/" + drama.cover_local : drama.cover_url || "";
-}
-
 function coverImg(drama) {
   const src = coverSrc(drama);
   if (!src) return `<div class="no-cover">🎞</div>`;
@@ -54,39 +24,14 @@ function coverImg(drama) {
     onerror="if (this.dataset.fallback && this.src !== this.dataset.fallback) { this.onerror = null; this.src = this.dataset.fallback; } else { this.classList.add('err'); }">`;
 }
 
-function escapeHtml(s) {
-  return String(s ?? "").replace(/[&<>"']/g, (c) =>
-    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-}
-
 /* ---------- URL 状态同步（参考 hgdb state.js） ---------- */
 
 function readUrl() {
-  const p = new URLSearchParams(location.search);
-  state.q = p.get("q") || "";
-  state.site = p.get("site") || "";
-  state.only = (p.get("only") || "").split(",").filter((k) => ONLY_KEYS.includes(k));
-  // 标签用重复参数（?tag=a&tag=b）而不是 hgdb 的逗号分隔：标签是人工可编辑的，
-  // 含 ASCII 逗号时逗号方案会被拆坏
-  state.tags = [...new Set(p.getAll("tag").map((t) => t.trim()).filter(Boolean))].slice(0, 20);
-  state.sort = SORT_KEYS.includes(p.get("sort")) ? p.get("sort") : DEFAULTS.sort;
-  state.order = p.get("order") === "asc" ? "asc" : "desc";
-  const size = Number(p.get("size"));
-  state.pageSize = PAGE_SIZES.includes(size) ? size : DEFAULTS.pageSize;
-  state.page = Math.max(1, Number(p.get("page")) || 1);
+  Object.assign(state, parseFilters(location.search));
 }
 
 function writeUrl() {
-  const p = new URLSearchParams();
-  if (state.q) p.set("q", state.q);
-  if (state.site) p.set("site", state.site);
-  if (state.only.length) p.set("only", state.only.join(","));
-  state.tags.forEach((t) => p.append("tag", t));
-  if (state.sort !== DEFAULTS.sort) p.set("sort", state.sort);
-  if (state.order !== DEFAULTS.order) p.set("order", state.order);
-  if (state.pageSize !== DEFAULTS.pageSize) p.set("size", String(state.pageSize));
-  if (state.page !== DEFAULTS.page) p.set("page", String(state.page));
-  const qs = p.toString();
+  const qs = buildQuery(state);
   history.replaceState(null, "", qs ? "?" + qs : location.pathname);
 }
 
@@ -151,16 +96,17 @@ async function loadStats() {
   try {
     const s = await fetchJson("/api/stats");
     const bySite = s.dramas_by_site || {};
-    // 站点 chips 按库中实际站点生成（新增站点无需手改 HTML）；顺序按 SITE_NAMES 声明顺序
+    // 站点 chips 按库中实际站点生成（新增站点无需手改 HTML）；顺序按 sites.py 的
+    // SITE_ORDER，未注册的新站点排在后面
     const box = $("#site-chips");
     const active = state.site;
-    const sites = [...Object.keys(SITE_NAMES).filter((k) => k in bySite),
-                   ...Object.keys(bySite).filter((k) => !(k in SITE_NAMES))];
+    const sites = [...SITE_ORDER.filter((k) => k in bySite),
+                   ...Object.keys(bySite).filter((k) => !SITE_ORDER.includes(k))];
     box.innerHTML =
       `<button class="chip ${active ? "" : "active"}" data-site="">全部站点</button>` +
       sites.map((site) =>
         `<button class="chip ${active === site ? "active" : ""}" data-site="${escapeHtml(site)}">` +
-        `${escapeHtml(SITE_NAMES[site] || site)}<span class="count">${bySite[site]}</span></button>`
+        `${escapeHtml(siteName(site))}<span class="count">${bySite[site]}</span></button>`
       ).join("");
   } catch { /* 站点 chips 加载失败不阻塞主流程 */ }
 }
@@ -171,9 +117,8 @@ async function loadStats() {
    该站的标签全部铺出来——站内本来就不多，再砍就只剩几个了。
    折叠态最多渲染 120 个，展开后铺达标的全量并开放标签搜索。
    已选标签永远置顶——即使它低于阈值也看得见（否则筛选状态会凭空消失）。
-   被屏蔽的标签不进墙（选了必然空列表），已选中的被屏蔽后自动摘掉。 */
-const TAG_WALL_MIN_COUNT = 2;    // 只在「全部站点」时生效
-const TAG_WALL_LIMIT = 120;      // 折叠态最多渲染多少个，其余靠展开/搜索
+   被屏蔽的标签不进墙（选了必然空列表），已选中的被屏蔽后自动摘掉。
+   挑选规则本身在 pure.js 的 selectTagWall()，这里只负责画。 */
 
 let tagWallPool = [];            // [{tag, count, blocked}]，来自 /api/tags
 let tagWallExpanded = false;
@@ -202,24 +147,16 @@ async function loadTagWall() {
 function renderTagWall() {
   const box = $("#tag-chips");
   if (!box) return;
-  const counts = new Map(tagWallPool.map((it) => [it.tag, it.count]));
   const chosen = new Set(state.tags);
   const q = tagWallQuery.trim().toLowerCase();
 
-  // 全部站点：只留剧数 ≥2 的标签，长尾不占地方；
-  // 选中站点：标签已经是该站的子集，全部铺出来（含只出现 1 次的）
-  const minCount = state.site ? 1 : TAG_WALL_MIN_COUNT;
-  const pool = tagWallPool.filter((it) => !it.blocked && it.count >= minCount);
-  const total = pool.length;
-
-  // 已选置顶：池里没有的（被屏蔽 / 低于阈值 / 刚改名）也显示，避免"选中态凭空消失"
-  const head = state.tags.map((tag) => ({ tag, count: counts.has(tag) ? counts.get(tag) : null }));
-  let rest = pool.filter((it) => !chosen.has(it.tag)
-    && (!q || it.tag.toLowerCase().includes(q)));
-  const matched = rest.length;
-  if (!tagWallExpanded) {
-    rest = rest.slice(0, TAG_WALL_LIMIT);
-  }
+  // 阈值、置顶、搜索、折叠截断全在 selectTagWall 里，这里只拿结果
+  const { head, rest, total, matched } = selectTagWall(tagWallPool, {
+    site: state.site,
+    chosen: state.tags,
+    query: tagWallQuery,
+    expanded: tagWallExpanded,
+  });
 
   const chip = (it) => {
     const on = chosen.has(it.tag);
@@ -288,7 +225,7 @@ async function loadList() {
     return `
     <article class="card" data-uid="${escapeHtml(d.uid)}">
       <div class="poster">
-        <span class="badge-site ${d.site}">${SITE_NAMES[d.site] || d.site}</span>
+        <span class="badge-site ${d.site}">${escapeHtml(siteName(d.site))}</span>
         ${d.score_text ? `<span class="badge-score">${escapeHtml(d.score_text)}</span>` : ""}
         ${d.favorite ? `<span class="badge-fav" title="已收藏">★</span>` : ""}
         ${coverImg(d)}
@@ -536,7 +473,7 @@ async function openDetail(uid) {
   // 未入库的只显示标题（点击打开源站页面）
   const relatedCards = (d.related || []).map((r) => {
     const inner = `<div class="poster">${coverImg(r)}</div>
-      <span class="badge-site ${r.site || ""}">${SITE_NAMES[r.site] || r.site || "站外"}</span>
+      <span class="badge-site ${r.site || ""}">${escapeHtml(siteName(r.site) || "站外")}</span>
       <div class="related-title">${escapeHtml(r.title || "")}</div>`;
     if (r.in_library && r.uid) {
       return `<article class="related-card" data-uid="${escapeHtml(r.uid)}">${inner}</article>`;

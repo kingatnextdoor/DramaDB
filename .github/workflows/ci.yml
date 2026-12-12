@@ -26,14 +26,23 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # 3.13 是打包版（embeddable）用的运行时，必须一直是绿的
+          # 3.13 是打包版（embeddable）用的运行时，必须一直是绿的。
+          # 这两格按 requirements-dev.txt 装依赖：装的是锁定版本，
+          # 本地能跑通就等于这里能跑通。
           - os: ubuntu-latest
             python: "3.13"
+            locked: true
+            coverage: true      # 覆盖率门槛只在主 job 上卡
           - os: windows-latest
             python: "3.13"
-          # 最新解释器上跑一遍，提前发现上游破坏性变更
+            locked: true
+            coverage: false
+          # 最新解释器 + 不锁版本：故意让它跟着上游走，提前发现破坏性变更。
+          # 这一格红了先判断是不是上游改了行为，不要急着改锁文件。
           - os: ubuntu-latest
             python: "3.14"
+            locked: false
+            coverage: false
     steps:
       - uses: actions/checkout@v4
 
@@ -41,23 +50,58 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
           cache: pip
-          cache-dependency-path: pyproject.toml
+          cache-dependency-path: ${{ matrix.locked && 'requirements-dev.txt' || 'pyproject.toml' }}
 
-      - name: 安装依赖
+      - name: 安装依赖（锁定版本）
+        if: matrix.locked
         run: |
           python -m pip install --upgrade pip
-          python -m pip install fastapi "uvicorn[standard]" pydantic pytest pytest-asyncio
+          python -m pip install -r requirements-dev.txt
+          python -m pip check
+
+      - name: 安装依赖（跟上游最新）
+        if: ${{ !matrix.locked }}
+        shell: bash
+        run: |
+          python -m pip install --upgrade pip
+          # 包集合取自 pyproject（不是手抄），版本不锁 —— 这格就是为了撞上游
+          mapfile -t deps < <(python tools/gen_requirements.py --print-deps dev)
+          python -m pip install --upgrade "${deps[@]}"
+          python -m pip check
 
       - name: 跑测试（全部离线）
         shell: pwsh
         run: |
+          # 覆盖率门槛（fail_under，见 pyproject）只在主 job 生效：覆盖率本来
+          # 就跨平台有差异（junction / 本地播放这些分支只有 Windows 会走），
+          # 三格都卡会变成随机红。其余格子照样出报告，只是不判失败。
+          $cov = if ("${{ matrix.coverage }}" -eq "true") { "--cov" } else { "--cov --cov-fail-under=0" }
           # 失败时把日志尾部打成注解：Actions 日志下载要仓库 admin 权限，
           # 注解是匿名可读的，出问题时不至于只看到一个 exit code 1
-          python -m pytest tests/ -q 2>&1 | Tee-Object -FilePath pytest.log
+          python -m pytest tests/ -q $cov 2>&1 | Tee-Object -FilePath pytest.log
           if ($LASTEXITCODE -ne 0) {
-            Get-Content pytest.log -Tail 15 | ForEach-Object { Write-Host "::error::$_" }
+            Get-Content pytest.log -Tail 20 | ForEach-Object { Write-Host "::error::$_" }
             exit 1
           }
+
+  lock:
+    name: 锁文件 / requirements*.txt
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+
+      # 重新解析一遍，和磁盘上的锁文件逐字节比对：确认「照着文档跑一遍命令」
+      # 得到的就是仓库里这份，而不是某人手工改过的。
+      - name: 锁文件是否与 pyproject 一致
+        run: |
+          python -m pip install --upgrade pip uv
+          python tools/gen_requirements.py --check
 
   smoke:
     name: 示例数据冒烟 / ${{ matrix.os }}
@@ -73,12 +117,13 @@ jobs:
         with:
           python-version: "3.13"
           cache: pip
-          cache-dependency-path: pyproject.toml
+          cache-dependency-path: requirements.txt
 
       - name: 安装依赖
         run: |
           python -m pip install --upgrade pip
-          python -m pip install fastapi "uvicorn[standard]" pydantic
+          python -m pip install -r requirements.txt
+          python -m pip check
 
       # 导入 demo_package → 起真服务 → 打 HTTP 验数据面与静态面
       - name: 导入示例数据并起服务验证

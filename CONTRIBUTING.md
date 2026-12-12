@@ -16,19 +16,40 @@
 git clone https://github.com/kingatnextdoor/DramaDB.git DramaDB
 cd DramaDB
 python -m venv .venv
-.venv\Scripts\python.exe -m pip install fastapi "uvicorn[standard]" pydantic pytest pytest-asyncio
+.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
 ```
 
 macOS / Linux 把 `.venv\Scripts\python.exe` 换成 `.venv/bin/python`。
 
+**依赖是锁死的**。`requirements.txt` / `requirements-dev.txt` 由
+`pyproject.toml` 生成，不要手改；要加依赖就改 `pyproject.toml`，然后
+
+```powershell
+.venv\Scripts\python.exe -m pip install uv
+.venv\Scripts\python.exe tools\gen_requirements.py
+```
+
+`tests/test_requirements.py` 会在「pyproject 加了依赖但忘了重新生成」时变红。
+
 ## 跑测试
 
 ```powershell
-.venv\Scripts\python.exe -m pytest tests/ -q
+.venv\Scripts\python.exe -m pytest tests/ -q --cov
 ```
 
-**166 个用例，5 秒跑完，全部离线**：不联网、不读真实数据、不碰 `data/`。新增功能
+**220 个用例，7 秒跑完，全部离线**：不联网、不读真实数据、不碰 `data/`。新增功能
 请保持这个前提——要验证真实服务行为，用冒烟脚本，不要往 pytest 里塞子进程。
+
+覆盖率基线 66%，门槛 60%（`pyproject.toml` 的 `fail_under`）。它防的是「整体
+塌掉」，不是要求每个函数都配用例；想找该补的地方看 `--cov-report=term-missing`
+里 `playback.py`、`ed2k_routes.py`、`sync.py` 这几个短板。
+
+前端的纯函数用例也挂在 pytest 下（`tests/test_frontend_js.py` 调 `node`），本机
+没装 node 会自动跳过。想单独跑：
+
+```powershell
+node --test "tests/js/*.test.js"
+```
 
 ```powershell
 # 导入 demo_package → 起真服务 → 打 HTTP 验数据面/静态面（约 5 秒）
@@ -37,7 +58,7 @@ macOS / Linux 把 `.venv\Scripts\python.exe` 换成 `.venv/bin/python`。
 
 ## 提交前自检
 
-- [ ] `python -m pytest tests/ -q` 全绿
+- [ ] `python -m pytest tests/ -q --cov` 全绿（覆盖率不低于 60%）
 - [ ] 改了接口/数据行为 → 同步改文档（README / DATA_CONTRACT / DEVELOPER_GUIDE）
 - [ ] 没有新增第三方依赖（确实需要就在 PR 里说明理由，见下）
 - [ ] 没有把 `data/`、`config.toml`、`wugua_key`、日志、`_build/` 加进暂存区
@@ -48,7 +69,8 @@ macOS / Linux 把 `.venv\Scripts\python.exe` 换成 `.venv/bin/python`。
 | 约定 | 说明 |
 |---|---|
 | 数据只读 | 剧库以 `mode=ro` 打开；写操作只能进 `data/user/`。任何「顺手更新剧库」的改动都不接受 |
-| 依赖克制 | 目前只允许 `fastapi` / `uvicorn` / `pydantic` 三个必需依赖；前端零构建、零 npm。加依赖前先在 issue 里讨论 |
+| 依赖克制 | 运行时只允许 `fastapi` / `uvicorn` / `pydantic` 三个必需依赖；前端零构建、零 npm（`frontend/*.js` 是手写静态文件，不引入打包器）。加依赖前先在 issue 里讨论 |
+| 单一来源 | 站点清单只在 `sites.py`，前端 `sites.js` 是它的生成物；前端纯逻辑只在 `pure.js`。改完跑生成脚本，别手抄第二份 |
 | 测试离线 | 不联网、不依赖 Windows、不读真实库；用 `tests/conftest.py` 的临时库 |
 | 模块边界 | 装配层（`api.py`）/ 数据层（`db.py`）/ 功能路由（`playback.py` 等）/ 人工数据层分开，别把 SQL 散到路由里 |
 | 中文注释 | 注释解释「为什么」，不是「做了什么」；不写 changelog 式注释 |
@@ -72,7 +94,8 @@ chore(deps): 依赖精简到 3 个必需 + dev extras
 
 1. Fork → 开分支（`fix/xxx`、`feat/xxx`）
 2. 改完在 PR 描述里写清：**改了什么、为什么、怎么验证的**（贴测试或截图）
-3. CI 会跑 `pytest`（ubuntu/windows × 3.13/3.14）和示例数据冒烟，两个都绿才合
+3. CI 会跑 `pytest`（ubuntu/windows × 3.13 + ubuntu × 3.14 跟上游最新）、锁文件
+   一致性校验、示例数据冒烟，全绿才合
 4. 涉及接口变更的，在 PR 里标出来，我会同步更新 `docs/developer/DATA_CONTRACT.md`
 
 提 PR 前不需要额外开 issue，但**接口变更、新增依赖、改动导入/同步语义**这三类请

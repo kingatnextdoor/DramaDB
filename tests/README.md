@@ -1,10 +1,17 @@
 # 测试说明
 
-166 个用例，全部离线运行，不依赖真实导入数据、不连网络、不碰 `data/`。
+220 个用例，全部离线运行，不依赖真实导入数据、不连网络、不碰 `data/`。
+
+其中 23 个是「非 pytest 本体」的守卫：站点清单一致性（`test_sites.py`）、
+锁文件与 pyproject 是否对得上（`test_requirements.py`）、前端脚本语法与纯函数
+用例（`test_frontend_js.py`，内部调 `node`，本机没装 node 会整组跳过）。
 
 ## 怎么跑
 
 ```powershell
+# 全部（带覆盖率）
+.venv\Scripts\python.exe -m pytest tests/ -q --cov
+
 # 全部
 .venv\Scripts\python.exe -m pytest tests/ -q
 

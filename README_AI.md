@@ -43,7 +43,7 @@ git clone https://github.com/kingatnextdoor/DramaDB.git DramaDB
 cd DramaDB
 
 python -m venv .venv
-.venv\Scripts\python.exe -m pip install fastapi "uvicorn[standard]" pydantic
+.venv\Scripts\python.exe -m pip install -r requirements.txt
 
 # 导入示例数据（建快照，不碰任何现有数据）
 .venv\Scripts\python.exe import_site_data.py --source demo_package --media-mode copy
@@ -62,7 +62,7 @@ start_site.bat
 **macOS / Linux**：没有 `start_site.bat`，手动起：
 
 ```bash
-python -m venv .venv && .venv/bin/pip install fastapi "uvicorn[standard]" pydantic
+python -m venv .venv && .venv/bin/pip install -r requirements.txt
 .venv/bin/python import_site_data.py --source demo_package --media-mode copy
 .venv/bin/python api.py --port 8098
 ```
@@ -209,13 +209,17 @@ dramas_db = "*/output/package/dramas.db"
 | `import_site_data.py` | 输入包 → 版本化本站快照的导入器（需停服务，可回退） |
 | `sync.py` | 热同步：只换剧库与 manifest，不停服务（日常用） |
 | `apply_delta.py` | 跨机增量：合并 `delta-*` 批次，不停服务（两台机器用） |
+| `sites.py` | 站点清单与顺序的**唯一来源**（生成 `frontend/sites.js`） |
+| `frontend/pure.js` | 前端纯函数：URL 状态解析、标签墙挑选、格式化（可在 node 里直测） |
 | `tools/export_demo_package.py` | 从真实库抽样、脱敏，生成 `demo_package/` |
 | `tools/build_demo_release.py` | 构建开箱即用 zip（embeddable Python + 示例数据） |
 | `tools/smoke_site.py` | 冒烟：导入示例数据 → 起真服务 → 打 HTTP 验数据面与静态面（CI 也跑） |
 | `tools/make_favicon.py` | 把白底方形母版重做成透明的一套 favicon（纯标准库） |
+| `tools/gen_sites_js.py` | 由 `sites.py` 生成 `frontend/sites.js` |
+| `tools/gen_requirements.py` | 由 `pyproject.toml` 生成两个锁文件 |
 | `demo_package/` | 已提交的脱敏演示数据（40 部剧 / 7 个虚构站），见其 README |
 | `docs/screenshot.png` | README 用的界面截图（示例数据） |
-| `tests/` | pytest，166 个用例全部离线，见 [tests/README.md](tests/README.md) |
+| `tests/` | pytest，220 个用例全部离线，见 [tests/README.md](tests/README.md) |
 | `start_site.bat` | 启动脚本（8098 端口，端口就绪后自动打开首页；`nobrowser` 参数可关闭） |
 
 ## 模块关系
@@ -238,6 +242,7 @@ api.py ──装配──┬─ playback.py ──────────┐
 | 本地视频扫描 | `local_media_routes.py`（扫描逻辑在 `local_media.py`） |
 | 标签统计 / 屏蔽 | `api.py` 的标签端点 + `db.py` 的 `tag_counts` |
 | 评论归属 | `comments.py` |
+| 站点清单 / 顺序 / 展示名 | `sites.py`（改完跑 `tools/gen_sites_js.py`） |
 | 路径 / 密钥 / 配置 | `xdj_config.py`（运行时快照在 `app_config.py`） |
 
 完整接口清单：启动后访问 <http://127.0.0.1:8098/docs>（FastAPI 自动生成的
@@ -246,9 +251,12 @@ api.py ──装配──┬─ playback.py ──────────┐
 ## 开发
 
 ```powershell
-.venv\Scripts\python.exe -m pip install pytest pytest-asyncio
-.venv\Scripts\python.exe -m pytest tests/ -q     # 166 个用例，5 秒，全部离线
+.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+.venv\Scripts\python.exe -m pytest tests/ -q --cov   # 220 个用例，7 秒，全部离线
 ```
+
+依赖版本锁在 `requirements.txt` / `requirements-dev.txt` 里，由 `pyproject.toml`
+生成（`tools/gen_requirements.py`），不要手改。
 
 测试不依赖 Windows、不读真实数据、不联网。更细的约定见
 [DEVELOPER_GUIDE.md](docs/developer/DEVELOPER_GUIDE.md)。

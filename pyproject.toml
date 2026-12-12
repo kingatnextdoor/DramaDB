@@ -14,6 +14,7 @@ dependencies = [
 dev = [
     "pytest>=7",
     "pytest-asyncio>=0.23",
+    "pytest-cov>=5",
 ]
 
 [project.urls]
@@ -34,3 +35,37 @@ pythonpath = ["."]
 # 裸跑 pytest 会把它们的 test_cases.py 一起收集，报 import file mismatch。
 testpaths = ["tests"]
 norecursedirs = ["_build", "_s*", "data", "versions", "node_modules", ".*"]
+
+[tool.coverage.run]
+# 只统计「会被用户碰到」的代码：测试自身、打包脚本、示例数据生成器都不算
+source = ["."]
+omit = [
+    "tests/*",
+    "tools/*",
+    "_build/*",
+    "versions/*",
+    "data/*",
+    ".venv/*",
+]
+
+[tool.coverage.report]
+precision = 1
+show_missing = true
+skip_covered = true
+# 基线 66%（2026-12 实测，只算产品代码，不含 tests/tools）。
+# 门槛定在 60 而不是 66：覆盖率跨平台本来就有差异（junction、本地播放这些分支
+# 只有 Windows 会走到），卡着当前值会让 CI 随机变红。它的用途是「别让覆盖率
+# 整体塌掉」——真正的短板在下面这几个文件，补洞时看它们。
+fail_under = 60
+# 已知薄弱处（数字会随代码变化，以 --cov-report=term-missing 为准）：
+#   import_ed2k.py      0%   纯 CLI 导入脚本
+#   playback.py        24%   依赖外部包 xdj_wugua，装不上就跑不了
+#   import_site_data.py 24%  爬虫侧导入脚本
+#   ed2k_routes.py     33%   ED2K 人工数据接口，只有少量冒烟覆盖
+#   local_media_routes.py 43% 本地视频接口
+#   sync.py            53%   热同步，需要两个真实目录才能测
+# 这两类行没有可执行意义，不该拉低分数
+exclude_also = [
+    "if __name__ == .__main__.:",
+    "raise NotImplementedError",
+]
