@@ -10,6 +10,16 @@
 - **投递箱 `data/inbox/`**：把 `delta-*.zip` 丢进去，站点启动时和运行中每 60 秒
   自动扫描、解压、合并、归档到 `done/`，全程不停站。用户不再需要解压到指定位置、
   也不用敲 `apply_delta.py`
+- **全量包也走投递箱**：`package-*-seqN.zip`（里面是 `dramas.db`）同样丢进
+  `data/inbox/`，站点自己换库。换库只 `os.replace` 一个文件、不 rename 目录，
+  所以**首次安装和换基线也不用停站**；覆盖前留 `dramas.db.bak`
+- 站点首次启动、还没有剧库时**同步**扫一遍投递箱再开门——解压到 `data/` 双击启动，
+  首页直接有数据
+- **换库闸门 `hotswap.py`**：Windows 上 SQLite 打开库文件不带 `FILE_SHARE_DELETE`，
+  只要有一个读句柄在，`os.replace` 就报 `WinError 5 拒绝访问`。150 并发持续读时
+  几乎不存在"零句柄"的瞬间（实测重试 20 次 × 0.25 秒全部落空）。现在读方在 `db()`
+  里登记，换库方先关闸再等登记归零，独占时间只有一次 `os.replace`
+- 绿色包预置 `app/data/inbox/放这里.txt`，让「把包放哪」看得见
 - `GET /api/data-status`：当前批次、剧数、投递箱里排队/成功/失败的数量、最近一次
   错误。只读 manifest 和目录，数据正在替换时也能答话
 - 绿色包预置 `app/data/inbox/放这里.txt`，让「把包放哪」看得见
@@ -26,6 +36,11 @@
 - v2 批次的判重从「`seq <= applied_seq`」改成「批次名在 `applied_batches` 里」——
   乱序时 seq 已经不是水位。`applied_seq` 改为 `MAX(seq)`，只用于显示
 - `apply_delta.apply()` 返回值新增 `skipped`：包里有多少行因为 rev 更旧被跳过
+- `inbox.scan()` 的返回值把「真的换了库」和「已应用过、本轮无操作」分开：
+  `applied` 只放前者，后者进新增的 `skipped`（原先混在 `applied` 里且
+  `applied_seq` 是 None）
+- `import_site_data.py` 从用户入口降级为本地打包/排错工具；提示语按绿色包实际的
+  启动脚本名（`启动.bat` / `start_site.bat`）给
 
 ### 计划中
 

@@ -41,6 +41,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+import hotswap
 import xdj_config
 from import_site_data import REQUIRED_TABLES, SUPPORTED_SCHEMA_VERSIONS
 
@@ -96,7 +97,7 @@ def _load_jsonl(path: Path) -> list[dict]:
     return rows
 
 
-def _batch_applied(db: Path, batch: str) -> bool:
+def batch_applied(db: Path, batch: str) -> bool:
     """这个批次名是否已经在 applied_batches 里。
 
     v1 的库没有这张表，`sqlite3.Error` 一律当"没应用过"——宁可重复合并一次
@@ -392,7 +393,7 @@ def apply(source: Path, *, dry_run: bool = False, force: bool = False,
 
     if use_rev:
         # 判重靠批次名，不靠 seq —— 乱序应用时 seq 已经不是水位了
-        if _batch_applied(db, pkg.name):
+        if batch_applied(db, pkg.name):
             result["changed"] = False
             result["reason"] = f"该批次已应用过（applied_batches 里有 {pkg.name}）"
             return result
@@ -424,15 +425,18 @@ def apply(source: Path, *, dry_run: bool = False, force: bool = False,
         # 封面
         n_covers = _copy_covers(pkg, xdj_config.covers_dir())
 
-        # 换库（请求处理中偶发占用，重试）
-        for attempt in range(retries):
-            try:
-                os.replace(tmp, db)
-                break
-            except PermissionError:
-                if attempt == retries - 1:
-                    raise
-                time.sleep(0.25)
+        # 换库：先跟进程内的读方握手（Windows 下 SQLite 不给库文件
+        # FILE_SHARE_DELETE，有人读着 os.replace 必然 WinError 5），
+        # 再留重试兜底——另一个进程在跑 import_site_data.py 时闸管不着。
+        with hotswap.swapping():
+            for attempt in range(retries):
+                try:
+                    os.replace(tmp, db)
+                    break
+                except PermissionError:
+                    if attempt == retries - 1:
+                        raise
+                    time.sleep(0.25)
 
         new_sha = _sha256(db)
         # v2 的 applied_seq 是 applied_batches 里的最高批次，不是本批 seq ——

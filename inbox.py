@@ -9,11 +9,17 @@
 这一层存在的唯一理由：把「用户动作」换成「丢一个文件进文件夹」。位置、顺序、
 归档、报错全部由程序承担，用户不需要知道 `apply_delta.py` 的存在。
 
-只吃 `kind == "delta"` 的包
---------------------------
-全量包仍然走 `import_site_data.py`：它要换整个 active 目录（rename 目录时
-Windows 不允许有打开的文件句柄），必须停站，不在这一层的职责里。识别到全量包
-会明确报错并挪到 `failed/`，免得用户以为已经导进去了。
+吃两种包
+--------
+    delta   增量批次（`delta-000123/`），合并进现有库
+    full    全量交付包（`package-20261212-seq1/`，里面是 `dramas.db`），换掉整个库
+
+全量包原来走 `import_site_data.py`，它要 rename 整个 active 目录，Windows 下目录里
+有打开的文件句柄就失败，所以必须停站。这里改成只换 `dramas.db` 一个文件
+（tmp + `os.replace`），和增量走同一条路——用户丢个包进去，站点自己换库，不用停。
+
+区分靠 manifest 的 `kind`；没有 `kind` 但有 `dramas.db` 的老交付包按全量处理，
+用户手里已有的包不用重做。
 
 失败不碰当前库
 --------------
@@ -34,6 +40,8 @@ from datetime import datetime
 from pathlib import Path
 
 import apply_delta
+import hotswap
+import import_site_data
 import xdj_config
 
 DONE = "done"
@@ -167,12 +175,132 @@ def _locate(entry: Path, root: Path) -> tuple[Path, dict]:
 # ---------------------------------------------------------------------------
 # 应用
 
-def _apply(pkg: Path, manifest: dict) -> dict:
+def _kind_of(pkg: Path, manifest: dict) -> str:
+    """这个包是全量还是增量。
+
+    老的交付包（`package-20261212-seq1` 那种）没有 `kind` 字段，靠 `dramas.db`
+    认——用户手里已有的包不用重新做就能直接投递。
+    """
     kind = str(manifest.get("kind") or "").strip()
-    if kind != "delta":
+    if kind in ("full", "delta"):
+        return kind
+    if (pkg / "dramas.db").is_file():
+        return "full"
+    raise InboxError("认不出这是什么包：manifest.json 里没有 kind，也没有 dramas.db")
+
+
+def _package_seq(pkg: Path, manifest: dict) -> int:
+    """全量包的基线批次号：seq.txt 优先（交付包里就是这么带的）。"""
+    txt = pkg / "seq.txt"
+    if txt.is_file():
+        try:
+            return int(txt.read_text(encoding="utf-8").strip())
+        except (OSError, ValueError):
+            pass
+    return int(manifest.get("seq") or 0)
+
+
+def _apply_full(pkg: Path, manifest: dict) -> dict:
+    """全量包：换掉整个剧库，但**不 rename 目录**，所以站点不用停。
+
+    `import_site_data.py` 走的是 active→previous、version→active 两次目录改名，
+    Windows 下目录里只要有一个文件被打开就失败——这就是"导入前请停止服务"的
+    由来。这里只换 `dramas.db` 一个文件（tmp + `os.replace`），和增量同一条路，
+    读方要么看到完整旧库、要么看到完整新库。
+
+    代价：没有 `previous/` 多版本快照，回退靠 `dramas.db.bak` 一份。
+    """
+    src = pkg / "dramas.db"
+    if not src.is_file():
+        raise InboxError("全量包里没有 dramas.db")
+
+    info = import_site_data._inspect_db(src)
+    import_site_data._check_version(info)
+    expect = str(manifest.get("db_sha256") or "")
+    if expect and expect != info["sha256"]:
         raise InboxError(
-            "这不是增量批次包（manifest.kind 不是 delta）。"
-            "全量包请用 DramaDB 文件夹里的「导入数据.bat」——它要换整个 active 目录，必须停站")
+            f"dramas.db 校验和不符（期望 {expect[:12]}…，"
+            f"实际 {info['sha256'][:12]}…），包可能损坏")
+    if not info["counts"].get("dramas"):
+        raise InboxError("全量包里一部剧都没有，拒绝覆盖现有数据")
+
+    db = xdj_config.db_path()
+    seq = _package_seq(pkg, manifest)
+    # 用户可能把整个 catalog/ 删了再投包，这里兜一下
+    db.parent.mkdir(parents=True, exist_ok=True)
+
+    # 要两份空间：新库一份 + 旧库备份一份。不先查就动手，容易把磁盘写满。
+    need = src.stat().st_size * 2
+    free = shutil.disk_usage(db.parent).free
+    if free < need:
+        raise InboxError(
+            f"磁盘空间不够：需要约 {need / 1024 ** 2:.0f} MB，"
+            f"剩余 {free / 1024 ** 2:.0f} MB。清理后再投递")
+
+    new = db.with_name(db.name + ".inbox.new")
+    bak = db.with_name(db.name + ".bak")
+    shutil.copy2(src, new)
+    try:
+        # 迁移和记账全在 `.inbox.new` 上做完，换上去的就是成品。
+        # 这样活库上只有一次 `os.replace`，没有任何写窗口——读方不会
+        # 撞见"库换了一半"或"ALTER TABLE 正在进行"。
+        con = sqlite3.connect(new)
+        try:
+            with con:
+                apply_delta._ensure_v2(con)
+                # 新基线：旧的批次记录全部作废，只留本包自己，否则判重会误伤
+                con.execute("DELETE FROM applied_batches")
+                con.execute(
+                    "INSERT OR REPLACE INTO applied_batches (batch, seq, applied_at)"
+                    " VALUES (?,?,?)", (pkg.name, seq, _now()))
+            counts = {t: con.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
+                      for t in import_site_data.REQUIRED_TABLES}
+        finally:
+            con.close()
+        new_sha = import_site_data._sha256(new)
+
+        if db.is_file():
+            shutil.copy2(db, bak)
+        # 先关闸再换：Windows 上 SQLite 不给库文件 FILE_SHARE_DELETE，
+        # 有人读着 os.replace 必然 WinError 5，光靠重试等不到窗口。
+        with hotswap.swapping():
+            os.replace(new, db)
+    finally:
+        new.unlink(missing_ok=True)
+
+    n_covers = apply_delta._copy_covers(pkg, xdj_config.covers_dir())
+
+    man = {
+        "schema_version": import_site_data.SCHEMA_VERSION,
+        "imported_at": _now(),
+        "media_mode": "copy",
+        "db_sha256": new_sha,
+        "counts": counts,
+        "tables": list(import_site_data.REQUIRED_TABLES),
+        "applied_seq": seq,
+        "applied_batch": pkg.name,
+        "applied_at": _now(),
+        "source": "inbox",
+    }
+    xdj_config.manifest_path().parent.mkdir(parents=True, exist_ok=True)
+    xdj_config.manifest_path().write_text(
+        json.dumps(man, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+    return {"changed": True, "kind": "full", "seq": seq, "skipped": 0,
+            "applied_seq_after": seq, "counts": counts, "covers": n_covers}
+
+
+def _apply(pkg: Path, manifest: dict) -> dict:
+    kind = _kind_of(pkg, manifest)
+    if kind == "full":
+        if apply_delta.batch_applied(xdj_config.db_path(), pkg.name):
+            return {"changed": False, "kind": "full",
+                    "seq": _package_seq(pkg, manifest),
+                    # 跳过时也要给当前批次号，否则 status 里会显示成 None
+                    "applied_seq": int(
+                        apply_delta._local_manifest().get("applied_seq") or 0),
+                    "reason": f"该全量包已应用过（applied_batches 里有 {pkg.name}）"}
+        return _apply_full(pkg, manifest)
     return apply_delta.apply(pkg)
 
 
@@ -181,12 +309,16 @@ def _summary(entry: Path, result: dict, seq_after) -> str:
         return f"[{_now()}] SKIP {entry.name}\n{result.get('reason') or '已应用过'}"
     counts = result.get("counts") or {}
     detail = "  ".join(f"{k}={v}" for k, v in counts.items() if v)
-    return (
-        f"[{_now()}] OK {entry.name}\n"
-        f"seq={result.get('seq')} base_seq={result.get('base_seq')} "
-        f"applied_seq={seq_after}\n"
-        f"{detail or '无变化'}"
-    )
+    if result.get("kind") == "full":
+        head = (f"[{_now()}] OK {entry.name}\n"
+                f"全量包 seq={result.get('seq')} applied_seq={seq_after}")
+    else:
+        head = (f"[{_now()}] OK {entry.name}\n"
+                f"seq={result.get('seq')} base_seq={result.get('base_seq')} "
+                f"applied_seq={seq_after}")
+    if result.get("skipped"):
+        detail += f"  跳过={result['skipped']}（rev 比本地旧）"
+    return f"{head}\n{detail or '无变化'}"
 
 
 def _archive(root: Path, entry: Path, ok: bool, text: str) -> None:
@@ -215,18 +347,23 @@ def _drop_work(root: Path, entry: Path) -> None:
 def scan() -> dict:
     """扫一遍投递箱，能应用的全部应用。返回本轮汇总。
 
+    `applied` 只放"真的换了库"的包；已经应用过、本轮无操作的进 `skipped`；
+    缺前置批次、留在原地等下一轮的在 `pending`；出错进了 failed/ 的在 `failed`。
+
     并发保护：正在扫的时候第二次调用直接返回 busy，不排队也不重复应用。
     """
     if not _lock.acquire(blocking=False):
-        return {"busy": True, "applied": [], "failed": [], "pending": []}
+        return {"busy": True, "applied": [], "skipped": [], "failed": [], "pending": []}
     _state["scanning"] = True
     applied: list[dict] = []
+    skipped: list[dict] = []
     failed: list[dict] = []
     pending: list[dict] = []
     try:
         root = inbox_dir()
         if not root.is_dir():
-            return {"busy": False, "applied": [], "failed": [], "pending": []}
+            return {"busy": False, "applied": [], "skipped": [], "failed": [],
+                    "pending": []}
 
         for entry in _entries(root):
             try:
@@ -241,6 +378,12 @@ def scan() -> dict:
             except InboxError as exc:
                 _archive(root, entry, False, f"[{_now()}] FAILED {entry.name}\n{exc}")
                 failed.append({"name": entry.name, "error": str(exc)})
+                _drop_work(root, entry)
+                continue
+            except TimeoutError as exc:
+                # 排不空读连接：不是包的错，留在原地下一轮再试
+                _state["last_error"] = str(exc)
+                pending.append({"name": entry.name, "reason": str(exc)})
                 _drop_work(root, entry)
                 continue
             except apply_delta.DeltaError as exc:
@@ -266,16 +409,21 @@ def scan() -> dict:
             # apply_delta 的 `applied_seq` 是"应用前"的值，别拿它当结果。
             if result.get("changed", True):
                 seq_after = result.get("applied_seq_after") or result.get("seq")
+                _archive(root, entry, True, _summary(entry, result, seq_after))
+                applied.append({"name": entry.name,
+                                "applied_seq": seq_after,
+                                "counts": result.get("counts") or {}})
+                _state["last_error"] = None
             else:
                 seq_after = result.get("applied_seq")
-            _archive(root, entry, True, _summary(entry, result, seq_after))
-            applied.append({"name": entry.name,
-                            "applied_seq": seq_after,
-                            "counts": result.get("counts") or {}})
-            _state["last_error"] = None
+                _archive(root, entry, True, _summary(entry, result, seq_after))
+                skipped.append({"name": entry.name,
+                                "applied_seq": seq_after,
+                                "reason": result.get("reason") or "已应用过"})
             _drop_work(root, entry)
 
-        result = {"busy": False, "applied": applied, "failed": failed, "pending": pending}
+        result = {"busy": False, "applied": applied, "skipped": skipped,
+                  "failed": failed, "pending": pending}
         _state["last_result"] = result
         return result
     finally:

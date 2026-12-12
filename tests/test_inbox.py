@@ -92,8 +92,8 @@ def test_gap_stays_in_inbox_for_retry(env, box):  # noqa: F811
     assert "批次不连续" in inbox.status()["inbox"]["last_error"]
 
 
-def test_full_package_is_refused_with_pointer(env, box):  # noqa: F811
-    """全量包不走这条路，但要说清楚该走哪条。"""
+def test_full_package_without_db_is_refused(env, box):  # noqa: F811
+    """声明了全量却没有 dramas.db：要说清楚缺什么，不能当成空包应用。"""
     pkg = box / "package-20261212-seq1"
     pkg.mkdir(parents=True)
     (pkg / "manifest.json").write_text(json.dumps({"kind": "full", "seq": 1}),
@@ -102,7 +102,7 @@ def test_full_package_is_refused_with_pointer(env, box):  # noqa: F811
     result = inbox.scan()
 
     assert result["failed"], result
-    assert "导入数据.bat" in result["failed"][0]["error"]
+    assert "没有 dramas.db" in result["failed"][0]["error"]
     assert (box / "failed" / "package-20261212-seq1").is_dir()
 
 

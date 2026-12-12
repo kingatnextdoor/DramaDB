@@ -95,6 +95,18 @@ async def lifespan(_app: FastAPI):
             file=sys.stderr, flush=True,
         )
 
+    # 投递箱要最先处理：下面几个预热线程一上来就开事务读库，库不在会 503，
+    # 日志里先刷一串"数据库不存在"，用户以为装坏了。
+    if xdj_config.db_path().is_file():
+        # 已有库：后台扫，别让首个请求等解压
+        inbox.scan_async()
+    else:
+        # 首次启动：库还没有，先把投递箱里的全量包装上再开门。
+        # 同步做——包有 50 MB，解压换库几秒，比首页 503 好。
+        inbox.scan()
+    # 间隔由 XDJ_INBOX_INTERVAL 控制，设 0 就只扫启动那一次。
+    inbox.start_watcher()
+
     kick_ed2k_rebuild()
     threading.Thread(target=comments.comment_key_for, args=("",), daemon=True,
                      name="comment-key-prewarm").start()
@@ -103,10 +115,6 @@ async def lifespan(_app: FastAPI):
     root = get_local_repo().media_dir
     if root and Path(root).is_dir():
         local_media_routes.start_scan(root)
-    # 投递箱：启动先扫一遍（后台，别让首个请求等解压），再挂定时扫描。
-    # 间隔由 XDJ_INBOX_INTERVAL 控制，设 0 就只扫启动那一次。
-    inbox.scan_async()
-    inbox.start_watcher()
     yield
 
 

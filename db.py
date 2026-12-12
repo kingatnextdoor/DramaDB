@@ -17,24 +17,30 @@ from pathlib import Path
 from fastapi import HTTPException
 
 import app_config
+import hotswap
 import tag_edits as tagedits
 
 
 @contextmanager
 def db():
-    """每请求一个只读连接。"""
+    """每请求一个只读连接。
+
+    进门先跟换库方登记（`hotswap.reading`）：SQLite 在 Windows 上不给库文件
+    `FILE_SHARE_DELETE`，有人在读时 `os.replace` 必然失败，详见 hotswap.py。
+    """
     path = app_config.DB_PATH
     if not path.exists():
         raise HTTPException(
             status_code=503,
             detail=f"数据库不存在: {path}。先运行 import_site_data.py 导入数据。",
         )
-    con = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True)
-    con.row_factory = sqlite3.Row
-    try:
-        yield con
-    finally:
-        con.close()
+    with hotswap.reading():
+        con = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True)
+        con.row_factory = sqlite3.Row
+        try:
+            yield con
+        finally:
+            con.close()
 
 
 def file_mtime(path: Path) -> float:
