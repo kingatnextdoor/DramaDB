@@ -18,6 +18,8 @@
 - **前端纯函数抽到 `frontend/pure.js`**：URL 状态解析/回写、标签墙挑选、格式化
   从 `app.js` 移出，可在 node 里直接测（19 个用例）
 - 覆盖率基线：产品代码 66%，`fail_under = 60`
+- 构建脚本 `--version` 默认取 `pyproject.toml` 的 `version`，显式指定时必须与之
+  相同，否则直接失败——避免「包叫 0.2.0、代码说 0.1.0」
 
 ### 修复
 
@@ -34,6 +36,13 @@
 - `tests/test_frontend_js.py`：前端脚本语法检查 + 纯函数用例（调 `node`，缺失时跳过）
 - `tools/gen_sites_js.py`、`tools/gen_requirements.py`：两个生成脚本
 - `tests/test_legacy_columns.py`：历史列 `channels` 不再泄漏进接口的守卫
+- **发布自动化**：打 tag（`v1.2.3`）即由 CI 构建并发布。`.github/workflows/release.yml`
+  依次跑 pytest → 校验 tag / `pyproject` 版本 / CHANGELOG 段落三处一致 → 在
+  windows-latest 构建 → **把 zip 解到临时目录真启动一次服务** → `gh release create`
+  挂上 zip 与 `.sha256`
+- `tools/release_notes.py`：Release 正文从 CHANGELOG 对应段落生成，末尾附下载说明
+  与 SHA256（不从 git log 生成）
+- 构建产物附带 `<zip>.sha256`；`--no-boot-check` 可跳过启动验证
 
 ### 移除
 

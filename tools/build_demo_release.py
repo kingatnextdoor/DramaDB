@@ -19,16 +19,27 @@
     .venv\\Scripts\\python.exe tools\\build_demo_release.py
     .venv\\Scripts\\python.exe tools\\build_demo_release.py --version 0.2.0
     .venv\\Scripts\\python.exe tools\\build_demo_release.py --skip-zip   # 只组装目录
+    .venv\\Scripts\\python.exe tools\\build_demo_release.py --no-boot-check
+
+版本号默认取 pyproject.toml 的 version，避免"包叫 0.2.0、代码说 0.1.0"。
 
 首次运行会自动下载 embeddable 包与依赖 wheel（约 15 MB），之后走缓存。
+打完 zip 会把 zip 解到临时目录真启动一次服务再打接口（--no-boot-check 可跳过）：
+只检查文件存在是不够的，路径写错、_pth 少了 site-packages 这类问题只有跑起来才暴露。
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
 import os
+import re
 import shutil
+import socket
 import subprocess
 import sys
+import tempfile
+import time
+import tomllib
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -191,6 +202,31 @@ Python 3.13.14（官方 embeddable 包）+ FastAPI + 原生前端。
 
 def log(msg: str) -> None:
     print(f"[构建] {msg}")
+
+
+VERSION_RE = re.compile(r"^\d+\.\d+\.\d+$")
+
+
+def project_version() -> str:
+    """pyproject.toml 里的版本号——全仓库唯一的版本来源。"""
+    data = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    return str(data["project"]["version"])
+
+
+def check_version(version: str) -> str:
+    """版本号必须和 pyproject 一致，且是纯 x.y.z。
+
+    允许不一致会让 tag、包名、CHANGELOG 三处各说各话；带 v 前缀或 -rc 后缀则
+    会让 `DramaDB-v{version}` 拼出 `DramaDB-vv0.2.0` 这种包名。
+    """
+    if not VERSION_RE.match(version):
+        raise SystemExit(f"版本号格式不对：{version!r}（要 x.y.z，不带 v 前缀）")
+    declared = project_version()
+    if version != declared:
+        raise SystemExit(
+            f"版本号与 pyproject.toml 不一致：--version {version} vs {declared}。"
+            f"发布前先把 pyproject 的 version 改掉。")
+    return version
 
 
 def ensure_python_zip() -> Path:
@@ -377,13 +413,111 @@ def make_zip(target: Path, out: Path) -> None:
     log(f"完成：{out}（{out.stat().st_size / 1048576:.1f} MB）")
 
 
+def write_checksum(zip_path: Path) -> Path:
+    """写 `<zip>.sha256`（sha256sum 格式），Release 里一并给出。"""
+    h = hashlib.sha256()
+    with zip_path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    out = zip_path.with_suffix(zip_path.suffix + ".sha256")
+    out.write_text(f"{h.hexdigest()}  {zip_path.name}\n", encoding="utf-8", newline="\n")
+    log(f"SHA256 {h.hexdigest()}")
+    return out
+
+
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def _wait_http(url: str, timeout: float) -> tuple[int, bytes]:
+    """轮询到服务能响应为止；超时抛错。"""
+    deadline = time.monotonic() + timeout
+    last = None
+    while time.monotonic() < deadline:
+        try:
+            with urllib.request.urlopen(url, timeout=5) as resp:
+                return resp.status, resp.read()
+        except Exception as exc:      # 连不上是常态（服务还在启动）
+            last = exc
+            time.sleep(0.5)
+    raise RuntimeError(f"等了 {timeout:.0f} 秒服务仍不可用：{url}（最后一次：{last}）")
+
+
+def boot_check(zip_path: Path) -> None:
+    """把刚打好的 zip 解到临时目录，真启动一次服务再打接口。
+
+    verify() 只检查文件在不在。路径写错、`_pth` 少了 site-packages、依赖漏装
+    这些，只有「解压 → 启动 → 打接口」才会暴露——而那正是用户第一次双击
+    `启动.bat` 时会遇到的事。
+    """
+    if os.name != "nt":
+        log("非 Windows，跳过启动验证（发布包只面向 win_amd64）")
+        return
+
+    tmp = Path(tempfile.mkdtemp(prefix="dramadb_boot_"))
+    proc = None
+    try:
+        with zipfile.ZipFile(zip_path) as z:
+            z.extractall(tmp)
+        tops = [p for p in tmp.iterdir() if p.is_dir()]
+        if len(tops) != 1:
+            raise RuntimeError(f"zip 顶层应该只有一个目录，实际 {len(tops)} 个")
+        root = tops[0]
+        app = root / "app"
+        py = root / "python" / "python.exe"
+        for need in (app / "api.py", py):
+            if not need.exists():
+                raise RuntimeError(f"解压后缺少 {need.relative_to(root)}")
+
+        port = _free_port()
+        env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONDONTWRITEBYTECODE="1")
+        log(f"启动验证：{root.name} 端口 {port}")
+        proc = subprocess.Popen(
+            [str(py), str(app / "api.py"), "--port", str(port)],
+            cwd=str(app), env=env,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        )
+
+        base = f"http://127.0.0.1:{port}"
+        status, body = _wait_http(f"{base}/api/stats", timeout=90)
+        import json
+        stats = json.loads(body)
+        total = stats.get("dramas_total") or 0
+        if status != 200 or total <= 0:
+            raise RuntimeError(f"/api/stats 异常：HTTP {status}，剧数 {total}")
+
+        status, body = _wait_http(f"{base}/", timeout=30)
+        if status != 200 or "短剧库" not in body.decode("utf-8", "replace"):
+            raise RuntimeError(f"首页异常：HTTP {status}")
+
+        status, body = _wait_http(f"{base}/api/dramas?page_size=3", timeout=30)
+        if status != 200 or not json.loads(body).get("items"):
+            raise RuntimeError("列表接口没有返回数据")
+
+        log(f"启动验证通过：{total} 部剧，首页与列表接口正常")
+    finally:
+        if proc is not None and proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="构建开箱即用示例版压缩包")
-    ap.add_argument("--version", default="0.1.0", help="版本号（默认 0.1.0）")
+    ap.add_argument("--version", default=None,
+                    help="版本号；默认取 pyproject.toml 的 version，指定时必须与之相同")
     ap.add_argument("--skip-zip", action="store_true", help="只组装目录，不打 zip")
+    ap.add_argument("--no-boot-check", action="store_true",
+                    help="跳过「解压 zip 后真启动一次」的验证")
     args = ap.parse_args()
 
-    name = f"DramaDB-v{args.version}-win64"
+    version = check_version(args.version or project_version())
+    name = f"DramaDB-v{version}-win64"
     target = RELEASE / name
     if target.exists():
         shutil.rmtree(target)
@@ -396,10 +530,15 @@ def main() -> int:
     copy_license(target)
     verify(target)
 
-    if not args.skip_zip:
-        make_zip(target, BUILD / f"{name}.zip")
-    else:
+    if args.skip_zip:
         log(f"目录已就绪：{target}")
+        return 0
+
+    zip_path = BUILD / f"{name}.zip"
+    make_zip(target, zip_path)
+    write_checksum(zip_path)
+    if not args.no_boot_check:
+        boot_check(zip_path)
     return 0
 
 

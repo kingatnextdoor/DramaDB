@@ -317,9 +317,13 @@ venv 里的 `python.exe` 指向构建机的基础安装，`pyvenv.cfg` 和 `Scri
 .venv\Scripts\python.exe tools\build_demo_release.py            # 出 zip
 .venv\Scripts\python.exe tools\build_demo_release.py --skip-zip  # 只组装目录
 .venv\Scripts\python.exe tools\build_demo_release.py --version 0.2.0
+.venv\Scripts\python.exe tools\build_demo_release.py --no-boot-check  # 跳过启动验证
 ```
 
-它做七件事：
+版本号默认取 `pyproject.toml` 的 `version`；显式指定时必须与之相同，否则直接失败
+（否则会出现「包叫 0.2.0、代码说 0.1.0」）。
+
+它做九件事：
 
 1. 下载并解压 `python-3.13.14-embed-amd64.zip` 到 `_build/`（已缓存则跳过）
 2. 改 `python313._pth`：加入 `Lib\site-packages` 与 `..\app`
@@ -327,9 +331,35 @@ venv 里的 `python.exe` 指向构建机的基础安装，`pyvenv.cfg` 和 `Scri
 4. 复制根目录全部 `.py` 与 `frontend/`
 5. 用 `demo_package` 导入预置数据（copy 模式，只留 active 与 user）
 6. 写 `启动.bat`（GBK）与 `使用说明.txt`（UTF-8 BOM）
-7. 自检（关键文件、敏感文件、`__pycache__`）→ 打 zip
+7. 自检（关键文件、敏感文件、`__pycache__`）
+8. 打 zip，并写 `<zip>.sha256`
+9. **把 zip 解到临时目录，用包内 embeddable Python 真启动一次服务**，打
+   `/api/stats`、`/`、`/api/dramas` —— 第 7 步只检查文件在不在，路径写错、
+   `_pth` 少了 site-packages 这类问题只有跑起来才暴露
 
 产物在 `_build/`（已 gitignore），不污染仓库。
+
+### 9.1 发布自动化
+
+打 tag 即发布，`.github/workflows/release.yml`：
+
+```
+test（pytest）→ guard（tag / pyproject / CHANGELOG 三处一致）
+              → build（windows-latest 构建 + 上面第 9 步的启动验证）
+              → publish（gh release create，挂 zip + sha256）
+```
+
+发布前必须做完两件事，做漏了工作流会直接失败：
+
+1. `pyproject.toml` 的 `version` 改成目标版本
+2. `CHANGELOG.md` 把 `[Unreleased]` 整理成 `## [x.y.z] — YYYY-MM-DD`
+
+然后 `git tag v0.2.0 && git push origin v0.2.0`。Release 正文由
+`tools/release_notes.py` 从 CHANGELOG 对应段落生成，末尾附下载说明与 SHA256
+——**不从 git log 生成**，这个仓库的提交信息是给维护者看的。
+
+同一个 tag 要重发（比如构建脚本修了），用 workflow_dispatch 填上 tag：已存在的
+Release 会被覆盖资产与正文，不新建。
 
 ---
 

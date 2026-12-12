@@ -217,6 +217,7 @@ dramas_db = "*/output/package/dramas.db"
 | `tools/make_favicon.py` | 把白底方形母版重做成透明的一套 favicon（纯标准库） |
 | `tools/gen_sites_js.py` | 由 `sites.py` 生成 `frontend/sites.js` |
 | `tools/gen_requirements.py` | 由 `pyproject.toml` 生成两个锁文件 |
+| `tools/release_notes.py` | 由 CHANGELOG 段落生成 Release 正文（发布工作流用） |
 | `demo_package/` | 已提交的脱敏演示数据（40 部剧 / 7 个虚构站），见其 README |
 | `docs/screenshot.png` | README 用的界面截图（示例数据） |
 | `tests/` | pytest，220 个用例全部离线，见 [tests/README.md](tests/README.md) |

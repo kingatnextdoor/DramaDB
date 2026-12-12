@@ -100,3 +100,35 @@ chore(deps): 依赖精简到 3 个必需 + dev extras
 
 提 PR 前不需要额外开 issue，但**接口变更、新增依赖、改动导入/同步语义**这三类请
 先开 issue 讨论，避免白写。
+
+## 发布（维护者）
+
+发布包是「Windows 解压即用」版，打 tag 由 CI 自动构建并挂到 Release。
+
+发布前必须做完两件事，做漏了工作流会直接失败（不会发出空 Release）：
+
+1. `pyproject.toml` 的 `version` 改成目标版本
+2. `CHANGELOG.md` 把 `[Unreleased]` 整理成 `## [x.y.z] — YYYY-MM-DD`
+
+```bash
+git tag v0.2.0
+git push origin v0.2.0
+```
+
+`.github/workflows/release.yml` 会依次跑：pytest → 校验 tag / version / CHANGELOG
+三处一致 → 在 windows-latest 上构建 → **把 zip 解到临时目录真启动一次服务** →
+`gh release create` 挂上 zip 与 `.sha256`。
+
+Release 正文由 `tools/release_notes.py` 从 CHANGELOG 对应段落生成，末尾附下载说明
+与 SHA256。不从 git log 生成——提交信息是给维护者看的，使用者看的是 CHANGELOG。
+
+同一个 tag 要重发（比如构建脚本修了），用 Actions 里的 workflow_dispatch 填上 tag：
+已存在的 Release 会被覆盖资产与正文，不新建。
+
+本地想先看一眼包长什么样：
+
+```powershell
+.venv\Scripts\python.exe tools\build_demo_release.py   # 会做同样的启动验证
+```
+
+脚本会先删 `_build/release/<名字>/` 再重建，别把要留的东西放在那儿。
