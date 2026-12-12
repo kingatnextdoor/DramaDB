@@ -96,6 +96,26 @@ def _load_jsonl(path: Path) -> list[dict]:
     return rows
 
 
+def _batch_applied(db: Path, batch: str) -> bool:
+    """这个批次名是否已经在 applied_batches 里。
+
+    v1 的库没有这张表，`sqlite3.Error` 一律当"没应用过"——宁可重复合并一次
+    （rev 比较会把它变成无操作），也不要因为读不到状态就拒绝干活。
+    """
+    try:
+        con = sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True)
+    except sqlite3.Error:
+        return False
+    try:
+        row = con.execute(
+            "SELECT 1 FROM applied_batches WHERE batch = ?", (batch,)).fetchone()
+        return row is not None
+    except sqlite3.Error:
+        return False
+    finally:
+        con.close()
+
+
 def _local_manifest() -> dict:
     path = xdj_config.manifest_path()
     if not path.is_file():
@@ -153,29 +173,134 @@ def check_package(pkg: Path) -> dict:
 # 合并
 # ---------------------------------------------------------------------------
 
-def _merge_into(tmp_db: Path, pkg: Path, manifest: dict) -> dict:
-    """在 tmp_db 上单事务合并。返回应用后的实际行数。"""
-    drama_rows = _load_jsonl(pkg / "dramas.jsonl")
-    ep_rows = _load_jsonl(pkg / "episodes.jsonl")
-    rel_rows = _load_jsonl(pkg / "related.jsonl")
+def _iso_now() -> str:
+    return datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
 
-    upserts: list[dict] = []
-    deletes: list[str] = []
+
+def _ensure_v2(con: sqlite3.Connection) -> None:
+    """就地补列补表：v1 的库第一次收到 v2 包时走这里，不需要重装。
+
+    `ALTER TABLE ADD COLUMN` 带默认值只改元数据，31k 行也是毫秒级。
+    """
+    cols = {r[1] for r in con.execute("PRAGMA table_info(dramas)")}
+    if "rev" not in cols:
+        con.execute(
+            "ALTER TABLE dramas ADD COLUMN rev INTEGER NOT NULL DEFAULT 1")
+    con.execute(
+        "CREATE TABLE IF NOT EXISTS graves ("
+        " uid TEXT PRIMARY KEY, rev INTEGER NOT NULL, gone_at TEXT NOT NULL)")
+    con.execute(
+        "CREATE TABLE IF NOT EXISTS applied_batches ("
+        " batch TEXT PRIMARY KEY, seq INTEGER, applied_at TEXT NOT NULL)")
+
+
+def _parse_rows(drama_rows: list[dict]) -> list[tuple[str, str, dict]]:
+    out = []
     for r in drama_rows:
-        op = r.get("op")
-        uid = r.get("uid")
+        op, uid = r.get("op"), r.get("uid")
         if not uid:
             raise DeltaError("dramas.jsonl 有一行缺 uid")
-        if op == "del":
-            deletes.append(uid)
-        elif op in ("add", "update"):
-            row = r.get("row") or {}
+        if op not in ("add", "update", "del"):
+            raise DeltaError(f"未知 op: {op!r}（uid={uid}）")
+        out.append((op, uid, r))
+    return out
+
+
+def _insert_all(con, upserts, ep_rows, rel_rows, drama_cols) -> None:
+    if upserts:
+        con.executemany(
+            "INSERT OR REPLACE INTO dramas (%s) VALUES (%s)"
+            % (", ".join(drama_cols), ", ".join("?" * len(drama_cols))),
+            [tuple(r.get(c) for c in drama_cols) for r in upserts])
+    if ep_rows:
+        con.executemany(
+            "INSERT OR REPLACE INTO episodes (%s) VALUES (%s)"
+            % (", ".join(EP_COLS), ", ".join("?" * len(EP_COLS))),
+            [tuple(r.get(c) for c in EP_COLS) for r in ep_rows])
+    if rel_rows:
+        con.executemany(
+            "INSERT OR REPLACE INTO related (%s) VALUES (%s)"
+            % (", ".join(REL_COLS), ", ".join("?" * len(REL_COLS))),
+            [tuple(r.get(c) for c in REL_COLS) for r in rel_rows])
+
+
+def _merge_legacy(con, parsed, ep_rows, rel_rows) -> None:
+    """v1 批次：没有 rev，整批按 uid 删了重插。"""
+    deletes = [uid for op, uid, _ in parsed if op == "del"]
+    upserts = []
+    for op, uid, r in parsed:
+        if op != "del":
+            row = dict(r.get("row") or {})
             row.setdefault("uid", uid)
             upserts.append(row)
-        else:
-            raise DeltaError(f"未知 op: {op!r}（uid={uid}）")
-
     affected = set(deletes) | {r["uid"] for r in upserts}
+    for uid in affected:
+        con.execute("DELETE FROM episodes WHERE uid = ?", (uid,))
+        con.execute("DELETE FROM related WHERE src_uid = ?", (uid,))
+    if affected:
+        marks = ",".join("?" * len(affected))
+        con.execute(f"DELETE FROM dramas WHERE uid IN ({marks})",
+                    tuple(affected))
+    _insert_all(con, upserts, ep_rows, rel_rows, DRAMA_COLS)
+
+
+def _merge_with_rev(con, parsed, ep_rows, rel_rows, batch, seq) -> int:
+    """v2 批次：逐行比 rev，比本地旧的整行跳过。
+
+    这是「顺序不再重要」的落点——旧包后到时 rev 更小，`rev < current` 成立，
+    连它的 episodes/related 一起跳过，不会把新内容覆盖回去。
+
+    返回被跳过的剧数（用于日志：包里有但没生效的行数）。
+    """
+    _ensure_v2(con)
+    cur = {u: r for u, r in con.execute("SELECT uid, rev FROM dramas")}
+    grave = {u: r for u, r in con.execute("SELECT uid, rev FROM graves")}
+
+    skipped: set[str] = set()
+    upserts: list[dict] = []
+    for op, uid, r in parsed:
+        rev = int(r.get("rev") or 0)
+        if rev <= 0:
+            raise DeltaError(
+                f"v2 批次的 dramas.jsonl 每行都要有 rev（uid={uid} 没有）。"
+                "A 侧 build_delta.py 版本太旧或账本没升级")
+        current = max(cur.get(uid, -1), grave.get(uid, -1))
+        if rev < current:
+            skipped.add(uid)
+            continue
+
+        # 这一行赢了：整剧（含子表）按本行重建，旧的墓碑一并清掉
+        con.execute("DELETE FROM episodes WHERE uid = ?", (uid,))
+        con.execute("DELETE FROM related WHERE src_uid = ?", (uid,))
+        con.execute("DELETE FROM dramas WHERE uid = ?", (uid,))
+        con.execute("DELETE FROM graves WHERE uid = ?", (uid,))
+        if op == "del":
+            con.execute(
+                "INSERT OR REPLACE INTO graves (uid, rev, gone_at) VALUES (?,?,?)",
+                (uid, rev, _iso_now()))
+        else:
+            row = dict(r.get("row") or {})
+            row.setdefault("uid", uid)
+            row["rev"] = rev
+            upserts.append(row)
+
+    _insert_all(con, upserts,
+                [e for e in ep_rows if e.get("uid") not in skipped],
+                [x for x in rel_rows if x.get("src_uid") not in skipped],
+                DRAMA_COLS + ["rev"])
+    con.execute(
+        "INSERT OR REPLACE INTO applied_batches (batch, seq, applied_at)"
+        " VALUES (?,?,?)", (batch, seq, _iso_now()))
+    return len(skipped)
+
+
+def _merge_into(tmp_db: Path, pkg: Path, manifest: dict, *,
+                use_rev: bool) -> dict:
+    """在 tmp_db 上单事务合并。返回应用后的行数、跳过的行数、批次水位。"""
+    ep_rows = _load_jsonl(pkg / "episodes.jsonl")
+    rel_rows = _load_jsonl(pkg / "related.jsonl")
+    parsed = _parse_rows(_load_jsonl(pkg / "dramas.jsonl"))
+    seq = int(manifest.get("seq") or 0)
 
     con = sqlite3.connect(tmp_db)
     try:
@@ -183,37 +308,22 @@ def _merge_into(tmp_db: Path, pkg: Path, manifest: dict) -> dict:
             # 先删子表再删主表，顺序与 merge.py 一致。
             # 不碰 drama_channels：本站从不读它（实测 0 行），而且不是所有输入包
             # 都建了这张表，跟着删反而会在老包上抛 no such table。
-            for uid in affected:
-                con.execute("DELETE FROM episodes WHERE uid = ?", (uid,))
-                con.execute("DELETE FROM related WHERE src_uid = ?", (uid,))
-            if affected:
-                marks = ",".join("?" * len(affected))
-                con.execute(f"DELETE FROM dramas WHERE uid IN ({marks})",
-                            tuple(affected))
-
-            if upserts:
-                con.executemany(
-                    "INSERT OR REPLACE INTO dramas (%s) VALUES (%s)"
-                    % (", ".join(DRAMA_COLS), ", ".join("?" * len(DRAMA_COLS))),
-                    [tuple(r.get(c) for c in DRAMA_COLS) for r in upserts])
-
-            if ep_rows:
-                con.executemany(
-                    "INSERT OR REPLACE INTO episodes (%s) VALUES (%s)"
-                    % (", ".join(EP_COLS), ", ".join("?" * len(EP_COLS))),
-                    [tuple(r.get(c) for c in EP_COLS) for r in ep_rows])
-
-            if rel_rows:
-                con.executemany(
-                    "INSERT OR REPLACE INTO related (%s) VALUES (%s)"
-                    % (", ".join(REL_COLS), ", ".join("?" * len(REL_COLS))),
-                    [tuple(r.get(c) for c in REL_COLS) for r in rel_rows])
+            if use_rev:
+                skipped = _merge_with_rev(con, parsed, ep_rows, rel_rows,
+                                          pkg.name, seq)
+            else:
+                _merge_legacy(con, parsed, ep_rows, rel_rows)
+                skipped = 0
 
         counts = {t: con.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
                   for t in REQUIRED_TABLES}
+        max_seq = seq
+        if use_rev:
+            max_seq = con.execute(
+                "SELECT MAX(seq) FROM applied_batches").fetchone()[0] or seq
     finally:
         con.close()
-    return counts
+    return {"counts": counts, "skipped": skipped, "applied_seq": max_seq}
 
 
 def _is_junction(path: Path) -> bool:
@@ -261,11 +371,16 @@ def apply(source: Path, *, dry_run: bool = False, force: bool = False,
     local = _local_manifest()
     applied = int(local.get("applied_seq") or 0)
 
+    # schema 2 起每行带 rev：顺序不再是正确性的前提，只用来提示"你可能漏了哪批"。
+    # schema 1 的包没有 rev，只能维持原来的连续性校验。
+    use_rev = str(manifest.get("schema_version") or "1") >= "2"
+
     result = {
         "source": str(pkg),
         "seq": seq,
         "base_seq": base_seq,
         "applied_seq": applied,
+        "schema_version": str(manifest.get("schema_version") or "1"),
         "counts": manifest.get("counts") or {},
         "bytes": manifest.get("total_bytes") or 0,
     }
@@ -275,14 +390,25 @@ def apply(source: Path, *, dry_run: bool = False, force: bool = False,
         raise DeltaError(
             f"剧库不存在: {db}\n首次部署请先跑 import_site_data.py 导入全量包")
 
-    if seq <= applied:
-        result["changed"] = False
-        result["reason"] = f"该批次已应用过（本地 applied_seq={applied}）"
-        return result
-    if not force and seq != applied + 1:
-        raise DeltaError(
-            f"批次不连续：本批 seq={seq}，本地 applied_seq={applied}。"
-            f"缺少 seq={applied + 1}…{seq - 1}，请先补齐（或用 --force 强跳）")
+    if use_rev:
+        # 判重靠批次名，不靠 seq —— 乱序应用时 seq 已经不是水位了
+        if _batch_applied(db, pkg.name):
+            result["changed"] = False
+            result["reason"] = f"该批次已应用过（applied_batches 里有 {pkg.name}）"
+            return result
+        if seq > applied + 1 and applied:
+            print(f"[提示] 本批 seq={seq}，本地最高只到 {applied}：中间可能漏了 "
+                  f"seq={applied + 1}…{seq - 1}。仍会按 rev 合并，旧内容不会覆盖新内容。",
+                  file=sys.stderr)
+    else:
+        if seq <= applied:
+            result["changed"] = False
+            result["reason"] = f"该批次已应用过（本地 applied_seq={applied}）"
+            return result
+        if not force and seq != applied + 1:
+            raise DeltaError(
+                f"批次不连续：本批 seq={seq}，本地 applied_seq={applied}。"
+                f"缺少 seq={applied + 1}…{seq - 1}，请先补齐（或用 --force 强跳）")
 
     if dry_run:
         result["changed"] = True
@@ -292,7 +418,8 @@ def apply(source: Path, *, dry_run: bool = False, force: bool = False,
     tmp = db.with_name(db.name + ".delta.tmp")
     try:
         shutil.copy2(db, tmp)
-        counts = _merge_into(tmp, pkg, manifest)
+        merged = _merge_into(tmp, pkg, manifest, use_rev=use_rev)
+        counts = merged["counts"]
 
         # 封面
         n_covers = _copy_covers(pkg, xdj_config.covers_dir())
@@ -308,6 +435,9 @@ def apply(source: Path, *, dry_run: bool = False, force: bool = False,
                 time.sleep(0.25)
 
         new_sha = _sha256(db)
+        # v2 的 applied_seq 是 applied_batches 里的最高批次，不是本批 seq ——
+        # 乱序补批时（先到 5 再到 3）水位要停在 5，不能退回去
+        seq_after = merged["applied_seq"] if use_rev else seq
         new_manifest = dict(local)
         new_manifest.update({
             "schema_version": manifest.get("schema_version"),
@@ -315,7 +445,7 @@ def apply(source: Path, *, dry_run: bool = False, force: bool = False,
             "db_sha256": new_sha,
             "counts": counts,
             "tables": list(REQUIRED_TABLES),
-            "applied_seq": seq,
+            "applied_seq": seq_after,
             "applied_batch": pkg.name,
             "applied_at": datetime.now(timezone.utc).astimezone()
                                   .isoformat(timespec="seconds"),
@@ -324,9 +454,10 @@ def apply(source: Path, *, dry_run: bool = False, force: bool = False,
 
         result.update({
             "changed": True,
-            # 应用成功后本地 applied_seq 就等于本批 seq。单列一个字段而不是改
+            # 应用成功后本地 applied_seq 就是本批 seq。单列一个字段而不是改
             # applied_seq——那个字段是"应用前"的值，dry-run 的提示要用它。
-            "applied_seq_after": seq,
+            "applied_seq_after": seq_after,
+            "skipped": merged["skipped"],
             "covers": n_covers,
             "counts_after": counts,
             "db_sha256": new_sha,

@@ -56,6 +56,9 @@ def row_to_drama(row: sqlite3.Row, *, with_extras: bool = True,
     # 白白多一个恒为空数组的键，还要每行多跑一次 json.loads。
     # 输入库里这一列还在，本站只是不读——见 docs/developer/DATA_CONTRACT.md。
     d.pop("channels", None)
+    # rev 是增量合并用的行级版本（schema v2），只对同步链路有意义，
+    # 前端拿到只会多一个没人读的键，还让每个剧对象大几个字节。
+    d.pop("rev", None)
     if d.get("tags"):
         try:
             d["tags"] = json.loads(d["tags"])

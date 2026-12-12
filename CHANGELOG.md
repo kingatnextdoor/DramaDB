@@ -13,11 +13,19 @@
 - `GET /api/data-status`：当前批次、剧数、投递箱里排队/成功/失败的数量、最近一次
   错误。只读 manifest 和目录，数据正在替换时也能答话
 - 绿色包预置 `app/data/inbox/放这里.txt`，让「把包放哪」看得见
+- **行级版本（schema v2）**：`dramas` 加 `rev` 列，增量按 rev 逐行比较，旧包后到
+  覆盖不了新内容；配套 `graves` 墓碑表挡住"下架被旧包复活"，`applied_batches`
+  记录已应用批次。**乱序、重复投递都不再需要人工干预**
+- v1 的库第一次收到 v2 包时就地 `ALTER TABLE` 补列建表，不需要重装；
+  v1 的包仍按老规则（批次必须连续）处理，两条路径并存
 
 ### 变更
 
 - `apply_delta.apply()` 返回值新增 `applied_seq_after`。原来的 `applied_seq` 是
   **应用前**的值（dry-run 提示要用它），成功时并没有回写，调用方容易误当结果
+- v2 批次的判重从「`seq <= applied_seq`」改成「批次名在 `applied_batches` 里」——
+  乱序时 seq 已经不是水位。`applied_seq` 改为 `MAX(seq)`，只用于显示
+- `apply_delta.apply()` 返回值新增 `skipped`：包里有多少行因为 rev 更旧被跳过
 
 ### 计划中
 

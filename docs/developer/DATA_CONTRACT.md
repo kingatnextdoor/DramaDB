@@ -86,7 +86,23 @@ data/
 
 版本不匹配时不做兼容猜测——先升级本站查询代码与 `SUPPORTED_SCHEMA_VERSIONS`。
 
-## 4. dramas.db schema v1（展示站只读）
+## 4. dramas.db schema（展示站只读）
+
+当前版本 **v2**。v1 的库仍然能读（`SUPPORTED_SCHEMA_VERSIONS = {"1","2"}`），
+第一次收到 v2 增量包时会就地补列补表，不需要重装。
+
+**v2 相对 v1 的差别**（只有增量同步用得着，查询侧完全不感知）：
+
+| 对象 | 说明 |
+|---|---|
+| `dramas.rev` | 行级版本，INTEGER NOT NULL DEFAULT 1。内容每变一次 +1 |
+| `graves(uid, rev, gone_at)` | 下架墓碑。旧包后到时靠它挡住"复活" |
+| `applied_batches(batch, seq, applied_at)` | 已应用的批次名集合，用于判重 |
+
+`rev` 的权威在 A 侧账本（`sync_ledger.ledger.rev`），不在库里——`merge.py` 每次
+全量重建表，库里的 rev 是出包时回填的快照。B 侧只按 `rev` 比较，不推断它怎么来的。
+
+接口响应里**不会**出现 `rev` 键（`row_to_drama` 里 pop 掉了）。
 
 - 全局主键 `uid = "{site}:{site_drama_id}"`，如 `xduanju:4b08namz`、`wugua:2684765e`。
   人工数据以此为键，UID 规则变更属破坏性变更。

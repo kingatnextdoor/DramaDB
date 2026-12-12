@@ -40,10 +40,13 @@ from pathlib import Path
 
 import xdj_config
 
-SCHEMA_VERSION = "1"
+SCHEMA_VERSION = "2"
 # 本站认识的契约版本。爬虫侧提升版本后，必须先升级本站查询代码再改这里，
 # 不认识的版本一律拒绝导入 —— 不做兼容猜测。
-SUPPORTED_SCHEMA_VERSIONS = {"1"}
+#   v1  基础契约，没有行级版本
+#   v2  dramas 多一列 rev，配套 graves / applied_batches 两张表（增量按 rev 比较，
+#       顺序不再重要）。v1 的库仍然能读，只是不能按 rev 合并。
+SUPPORTED_SCHEMA_VERSIONS = {"1", "2"}
 REQUIRED_TABLES = ("dramas", "episodes", "related", "merge_log")
 USER_FILES = ("favorites.json", "hidden_tags.json", "tag_edits.json", "ed2k.sqlite3")
 CONFIG_KEYS = ("wugua_key", "wugua_clash")
@@ -75,6 +78,10 @@ def _inspect_db(path: Path) -> dict:
             row = con.execute("SELECT version FROM schema_version LIMIT 1").fetchone()
             if row and row[0]:
                 version = str(row[0])
+        elif "rev" not in {r[1] for r in con.execute("PRAGMA table_info(dramas)")}:
+            # 没有版本表的老库：靠 dramas.rev 是否存在反推。库里没有 rev 就是 v1，
+            # 不能再套默认值 v2 —— 否则会把一个没有 rev 的库当 v2 用。
+            version = "1"
         return {"schema_version": version, "counts": counts, "sha256": _sha256(path)}
     finally:
         con.close()
