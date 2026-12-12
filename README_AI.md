@@ -53,8 +53,8 @@ start_site.bat
 ```
 
 **不想装 Python？** 下载 [Release](https://github.com/kingatnextdoor/DramaDB/releases/latest)
-里的 `DramaDB-v0.1.0-win64.zip`，解压后双击 `start_site.bat`，里面自带 Python
-运行时和示例数据。
+里的 `DramaDB-v0.1.0-win64.zip`，解压后双击 `启动.bat`（不是仓库里那个
+`start_site.bat`），里面自带 Python 运行时和示例数据。
 
 **不想用命令行？** 打包版使用者看 [使用指南](docs/user/user-guide.zh-CN.md)——面向非技术使用者的
 功能说明与操作步骤。

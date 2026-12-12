@@ -35,5 +35,7 @@ SECURITY / CODE_OF_CONDUCT）。其余文档按读者分成三类放在 `docs/` 
 
 ## 其他
 
-- [v0.1.0 发布说明](release-notes-v0.1.0.md)
 - [界面截图](screenshot.png)（README 与发布说明引用）
+
+Release 正文由 `tools/release_notes.py` 从 `CHANGELOG.md` 对应段落生成，
+不再单独维护发布说明文件。
