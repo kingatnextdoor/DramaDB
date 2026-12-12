@@ -18,6 +18,7 @@ import pytest
 import app_config
 import comments
 import db as dbmod
+import search_index
 
 _ROOT = Path(tempfile.mkdtemp(prefix="dramadb_test_"))
 atexit.register(shutil.rmtree, _ROOT, True)
@@ -90,11 +91,20 @@ def _build_sample_db() -> None:
 _build_sample_db()
 
 
+def _search_cache_dir() -> Path:
+    """search_index.cache_dir 的临时替身（保持 mkdir 语义）。"""
+    p = _ROOT / "search_cache"
+    p.mkdir(parents=True, exist_ok=True)
+    return p
+
+
 @pytest.fixture
 def sample_catalog(monkeypatch):
     """把 API 指向样本库，并清空与 mtime/DB_PATH 绑定的缓存。"""
     monkeypatch.setattr(app_config, "DB_PATH", SAMPLE_DB)
     monkeypatch.setattr(app_config, "ED2K_DB", _ROOT / "ed2k.sqlite3")
+    # 全文索引是派生物，落到临时目录：不能让测试往真实 data/cache/ 里写
+    monkeypatch.setattr(search_index, "cache_dir", _search_cache_dir)
     monkeypatch.setitem(comments._COMMENT_CACHE, "token", None)
     monkeypatch.setitem(comments._COMMENT_CACHE, "map", {})
     dbmod.invalidate_tags_cache()

@@ -1,0 +1,319 @@
+"""标题 / 简介的中文全文检索（FTS5 + 二字切片），外加 tags 的副本小表。
+
+为什么不用 FTS5 自带的分词器
+----------------------------
+两个内置分词器对中文都不成立，实测（SQLite 3.54）：
+
+- `unicode61`：把一串连续汉字当成**一个词**。文档「重生复仇：总裁的替嫁新娘」
+  在索引里就是一个 token，`MATCH '重生'` 返回空。
+- `trigram`：能子串匹配，但要求查询**至少 3 个字**。而中文搜索的主流是两个字
+  （甜宠 / 重生 / 复仇 / 总裁），全部落空。
+
+所以这里自己把文本切成**重叠的二字片段**存进 FTS5（unicode61），查询同样切片后
+用**短语查询**还原「连续子串」语义：
+
+    文本「重生复仇」 -> 重生 生复 复仇
+    查询「重生」     -> 短语 "重生"
+    查询「重生复仇」 -> 短语 "重生 生复 复仇"
+
+实测命中数与 `LIKE '%q%'` 逐条一致（4,770 / 10,773 / 151 …）。
+
+为什么要顺带存一份 tags（`tagtext` 表）
+--------------------------------------
+一开始只想索引标题和简介，标签留给原来的 `LIKE`。实测（真实库 38,957 行 / 247 MB）
+才发现这样几乎白干：
+
+    只 title LIKE        2.5 ms
+    只 description LIKE 52.2 ms
+    只 tags LIKE        44.7 ms      <-- 大头
+    MATCH + tags LIKE   56.5 ms
+    LIKE 全表对比        59.4 ms      <-- 只快 5%
+
+原因：`dramas` 平均 6 KB/行，**任何** `tags LIKE` 都会强制整行读一遍全表，而屏蔽
+标签过滤（`hidden_tags.json`）让**每个**列表请求都在付这 44 ms，连不带 q 的都跑不掉。
+所以索引里多存一张 `tagtext(uid, tags)` 小表（0.7 MB），`tags LIKE` 改在小表上扫：
+
+    MATCH + tagtext LIKE  15.8 ms     （3.5 ms @ 冷门词）
+
+语义一点没变——小表上跑的仍是原始 `LIKE`，不走分词。**标签不能进 FTS**：人工改过的
+标签（`tag_edits.json`）在库里还是旧值，混进索引会让「搜已经删掉的标签还能搜到」。
+
+索引放哪
+--------
+`dramas.db` 是只读输入（爬虫产出，本站不写），所以索引只能是**派生物**：
+`data/cache/search/search-v2-<mtime>-<size>.db`。源库换了就是新文件名，天然失效；
+旧文件在下次构建时清掉。删掉整个 `data/cache/` 也不会坏，下次启动重建（约 3 秒）。
+文件名带 schema 版本号：表结构变了就换名字，不会拿旧索引当新索引用。
+
+索引没准备好时（首次启动、刚热同步完）`attach()` 返回 False，调用方回落到
+`LIKE`——慢一点，但结果一样，不会出现「搜不到」。
+"""
+from __future__ import annotations
+
+import os
+import sqlite3
+import threading
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+import xdj_config
+
+_LOCK = threading.Lock()
+_BUILDING: set[str] = set()      # 正在后台构建的 key，避免重复起线程
+
+# 建索引时用的事务批大小：一次提交 2,000 行，39k 行约 3 秒
+_BATCH = 2000
+
+# 崩溃残留的 .tmp 超过这么久才算真的没人要了（见 _prune）
+_STALE_TMP_SECONDS = 3600
+
+# 表结构版本：改了建表语句就 +1，旧索引文件自然不会被当成新的用
+_SCHEMA = 2
+
+
+def cache_dir() -> Path:
+    """派生物缓存目录（`data/cache/search`）。"""
+    p = xdj_config.data_dir() / "cache" / "search"
+    p.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+# ---------------------------------------------------------------------------
+# 切片与查询表达式（纯函数，可单独测）
+# ---------------------------------------------------------------------------
+
+def bigrams(text: str) -> list[str]:
+    """把文本切成重叠的二字片段；非字母数字处断开，避免跨词拼出假片段。
+
+    "重生复仇" -> ["重生", "生复", "复仇"]
+    "love story" -> ["lo","ov","ve","st","to","or","ry"]
+    单字（如 "a"、"剧"）不产生片段 —— 调用方要回落到 LIKE。
+    """
+    out: list[str] = []
+    buf: list[str] = []
+
+    def flush() -> None:
+        if len(buf) >= 2:
+            s = "".join(buf)
+            out.extend(s[i:i + 2] for i in range(len(s) - 1))
+        buf.clear()
+
+    for ch in text or "":
+        if ch.isalnum():
+            buf.append(ch.lower())
+        else:
+            flush()
+    flush()
+    return out
+
+
+def match_expr(term: str) -> str | None:
+    """查询词 -> FTS5 短语表达式；切不出片段时返回 None（调用方回落 LIKE）。
+
+    返回的串整段被双引号包住，所以词里的 AND / OR / NEAR 都只是普通文字，
+    不会被当成 FTS5 运算符。
+    """
+    grams = bigrams(term)
+    if not grams:
+        return None
+    return '"' + " ".join(grams) + '"'
+
+
+# ---------------------------------------------------------------------------
+# 索引路径与生命周期
+# ---------------------------------------------------------------------------
+
+def _key(db_path: Path) -> str:
+    """用 (mtime_ns, size) 当版本键：便宜，且换库必然变。"""
+    try:
+        st = db_path.stat()
+    except OSError:
+        return "missing"
+    return f"{st.st_mtime_ns}-{st.st_size}"
+
+
+def index_path(db_path: Path) -> Path:
+    return cache_dir() / f"search-v{_SCHEMA}-{_key(db_path)}.db"
+
+
+def is_ready(db_path: Path) -> bool:
+    """索引存在且属于当前这个库版本。"""
+    return index_path(db_path).is_file()
+
+
+def _prune(keep: Path) -> None:
+    """删掉同一目录下别的版本（版本化快照会不断产生新 key）。
+
+    顺带清「建到一半进程被杀」留下的 `.tmp`：只有超过一小时的才删——正在写的
+    那份不能被别人顺手删掉（多进程/多实例同时跑时会有这种情况）。
+    """
+    now = time.time()
+    for p in cache_dir().glob("search-*"):
+        if p == keep:
+            continue
+        if p.suffix == ".tmp":
+            try:
+                if now - p.stat().st_mtime < _STALE_TMP_SECONDS:
+                    continue
+            except OSError:
+                continue
+        try:
+            p.unlink()
+        except OSError:
+            pass
+
+
+def build(db_path: Path) -> Path:
+    """建索引（阻塞）。已有则直接返回。
+
+    先写 `.tmp` 再 `os.replace`：中途崩掉不会留下一个半截索引被当成可用。
+    """
+    target = index_path(db_path)
+    if target.is_file():
+        return target
+
+    tmp = target.with_suffix(".tmp")
+    tmp.unlink(missing_ok=True)
+    con = sqlite3.connect(tmp)
+    try:
+        con.execute(
+            "CREATE VIRTUAL TABLE docs USING fts5(uid UNINDEXED, text, "
+            "tokenize='unicode61')")
+        # tags 的副本：只为了让 tags LIKE 不必扫 247 MB 的大表（见模块文档）
+        con.execute("CREATE TABLE tagtext (uid TEXT PRIMARY KEY, tags TEXT NOT NULL)")
+        con.execute("CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT)")
+        src = sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True)
+        try:
+            cur = src.execute(
+                "SELECT uid, title, IFNULL(description,''), IFNULL(tags,'') "
+                "FROM dramas")
+            batch: list[tuple[str, str]] = []
+            tags_batch: list[tuple[str, str]] = []
+            n = 0
+            while True:
+                rows = cur.fetchmany(_BATCH)
+                if not rows:
+                    break
+                for uid, title, desc, tags in rows:
+                    # 标题与简介用空格隔开：切片按非字母数字断开，所以不会
+                    # 在两者交界处拼出跨字段的假片段
+                    batch.append((uid, " ".join(bigrams(f"{title or ''} {desc}"))))
+                    tags_batch.append((uid, tags))
+                con.executemany("INSERT INTO docs VALUES (?,?)", batch)
+                con.executemany("INSERT INTO tagtext VALUES (?,?)", tags_batch)
+                con.commit()
+                n += len(batch)
+                batch.clear()
+                tags_batch.clear()
+        finally:
+            src.close()
+        st = db_path.stat()
+        con.executemany("INSERT INTO meta VALUES (?,?)", [
+            ("source", str(db_path)),
+            ("source_mtime_ns", str(st.st_mtime_ns)),
+            ("source_size", str(st.st_size)),
+            ("rows", str(n)),
+            ("built_at", datetime.now(timezone.utc).isoformat(timespec="seconds")),
+        ])
+        con.commit()
+        con.execute("INSERT INTO docs(docs) VALUES('optimize')")
+        con.commit()
+    except BaseException:
+        con.close()
+        tmp.unlink(missing_ok=True)
+        raise
+    con.close()
+
+    os.replace(tmp, target)
+    _prune(target)
+    return target
+
+
+def ensure(db_path: Path) -> Path:
+    with _LOCK:
+        return build(db_path)
+
+
+def kick_background(db_path: Path) -> None:
+    """索引缺失时后台建一份，别挡住请求。"""
+    if is_ready(db_path):
+        return
+    key = _key(db_path)
+    with _LOCK:
+        if key in _BUILDING:
+            return
+        _BUILDING.add(key)
+
+    def run() -> None:
+        try:
+            ensure(db_path)
+        except Exception:
+            # 建索引失败不是致命问题：调用方一直走 LIKE，功能不受影响
+            pass
+        finally:
+            with _LOCK:
+                _BUILDING.discard(key)
+
+    threading.Thread(target=run, daemon=True, name="search-index-build").start()
+
+
+# ---------------------------------------------------------------------------
+# 查询
+# ---------------------------------------------------------------------------
+
+def subquery(db_path: Path) -> str | None:
+    """可用时返回 `SELECT uid FROM fts.docs WHERE docs MATCH ?`，否则 None。
+
+    只判断「索引在不在」，不碰连接——`where` 子句在打开连接之前就拼好了。
+    真正挂库用 `attach(con)`，紧跟在 `with db() as con:` 之后调用。
+    """
+    if not index_path(db_path).is_file():
+        kick_background(db_path)
+        return None
+    return "SELECT uid FROM fts.docs WHERE docs MATCH ?"
+
+
+def tags_cond(has_index: bool, negate: bool = False) -> str:
+    """`tags` 上的 LIKE / NOT LIKE 条件（占位符始终 1 个，参数是 LIKE 模式）。
+
+    `has_index` 为假时退回原表的 `tags` 列——结果一样，只是慢十几倍。
+
+    为什么值得单开一张小表：`dramas` 平均 6 KB/行，`tags LIKE` 一出现，SQLite 就得
+    把 38,957 行整行读一遍（实测 47 ms），连「不带关键词、只是屏蔽标签」的请求都
+    在付这个钱。`tagtext` 里只有 uid 和 tags（0.7 MB），扫一遍 3 ms。
+    """
+    if not has_index:
+        return ("IFNULL(tags,'') NOT LIKE ? ESCAPE '\\'" if negate
+                else "IFNULL(tags,'') LIKE ? ESCAPE '\\'")
+    inner = "SELECT uid FROM fts.tagtext WHERE tags LIKE ? ESCAPE '\\'"
+    return f"uid {'NOT IN' if negate else 'IN'} ({inner})"
+
+
+def attach(con: sqlite3.Connection, db_path: Path) -> bool:
+    """把索引挂到 `fts` 上。返回 False 表示调用方必须回落到 LIKE。"""
+    path = index_path(db_path)
+    if not path.is_file():
+        kick_background(db_path)     # 顺手在后台建，下次搜索就能用上
+        return False
+    try:
+        con.execute("ATTACH DATABASE ? AS fts",
+                    (f"file:{path.as_posix()}?mode=ro",))
+        return True
+    except sqlite3.Error:
+        return False
+
+
+def search(db_path: Path, term: str, limit: int = 0) -> list[str] | None:
+    """直接拿命中 uid（调试与测试用；接口走 attach + 子查询）。"""
+    expr = match_expr(term)
+    if expr is None or not is_ready(db_path):
+        return None
+    con = sqlite3.connect(f"file:{index_path(db_path).as_posix()}?mode=ro", uri=True)
+    try:
+        sql = "SELECT uid FROM docs WHERE docs MATCH ?"
+        if limit:
+            sql += f" LIMIT {int(limit)}"
+        return [r[0] for r in con.execute(sql, (expr,))]
+    finally:
+        con.close()

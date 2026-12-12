@@ -66,6 +66,7 @@ import giscus
 import hidden_tags as tagblock
 import local_media_routes
 import playback
+import search_index
 import tag_edits as tagedits
 import xdj_config
 from db import (FAV_SORT, ONLY_KEYS, SORTS, clean_wanted_tags, db, ed2k_uid_set,
@@ -96,6 +97,8 @@ async def lifespan(_app: FastAPI):
     kick_ed2k_rebuild()
     threading.Thread(target=comments.comment_key_for, args=("",), daemon=True,
                      name="comment-key-prewarm").start()
+    # 全文检索索引是派生物，39k 行要 3 秒左右；放后台建，建好之前搜索走 LIKE
+    search_index.kick_background(app_config.DB_PATH)
     root = get_local_repo().media_dir
     if root and Path(root).is_dir():
         local_media_routes.start_scan(root)
@@ -172,6 +175,54 @@ def _apply_only_filters(only: str, where: list, params: list) -> dict | None:
     return None
 
 
+def _append_q_condition(q: str, where: list[str], params: list,
+                        edits: dict, edited_uids: list[str],
+                        edited_ph: str, has_index: bool) -> None:
+    """拼关键词条件：标题 / 简介走 FTS5，标签走 LIKE。
+
+    标签为什么不进 FTS：人工改过的标签（`tag_edits.json`）在库里还是旧值，混进
+    索引会让「搜已经删掉的标签还能搜到」。但标签也**不能**在 `dramas` 上直接
+    LIKE——那会强制全表扫描（47 ms），把 FTS 省下的简介扫描全吃掉。所以标签的
+    LIKE 跑在索引里的 `tagtext` 小表上（见 `search_index.tags_cond`）。
+
+    索引不可用（首次启动、刚热同步完、切了库）时整体回落 LIKE，结果完全一致。
+    """
+    like = f"%{q}%"
+    conds: list[str] = []
+
+    expr = search_index.match_expr(q) if has_index else None
+    if expr:
+        conds.append("uid IN (SELECT uid FROM fts.docs WHERE docs MATCH ?)")
+        params.append(expr)
+    else:
+        # 单字查询（"剧"）切不出二字片段，只能 LIKE
+        conds.append("title LIKE ?")
+        params.append(like)
+        conds.append("IFNULL(description,'') LIKE ?")
+        params.append(like)
+
+    # 标签要不要走小表，取决于上面有没有省掉全表扫描：切不出片段时标题/简介
+    # 的 LIKE 已经把 38,957 行整行读了一遍，这时再去小表查一遍反而更慢
+    # （实测 155 ms vs 132 ms —— 多建一次临时索引，换不来任何扫描量的减少）。
+    tags_small = bool(expr)
+
+    if edits:
+        # 编辑过的剧：标签要按生效值搜（原始 tags 已不代表展示内容）
+        hit = [u for u, tags in edits.items()
+               if any(q.lower() in t.lower() for t in tags)]
+        conds.append(f"(uid NOT IN ({edited_ph}) AND "
+                     f"{search_index.tags_cond(tags_small)})")
+        params.extend([*edited_uids, like])
+        if hit:
+            conds.append(f"uid IN ({','.join('?' * len(hit))})")
+            params.extend(hit)
+    else:
+        conds.append(search_index.tags_cond(tags_small))
+        params.append(like)
+
+    where.append("(" + " OR ".join(conds) + ")")
+
+
 @app.get("/api/dramas")
 def list_dramas(
     page: int = Query(1, ge=1),
@@ -203,24 +254,6 @@ def list_dramas(
         where.append("site = ?")
         params.append(site)
 
-    if q:
-        like = f"%{q}%"
-        if edits:
-            # 编辑过的剧：标签要按生效值搜（原始 tags 已不代表展示内容），
-            # 标题/简介照常；未编辑的剧原样 LIKE tags
-            hit = [u for u, tags in edits.items()
-                   if any(q.lower() in t.lower() for t in tags)]
-            cond = (f"(title LIKE ? OR IFNULL(description,'') LIKE ? "
-                    f"OR (uid NOT IN ({edited_ph}) AND IFNULL(tags,'') LIKE ?)")
-            cond_params = [like, like, like, *edited_uids]
-            if hit:
-                cond += f" OR uid IN ({','.join('?' * len(hit))})"
-                cond_params.extend(hit)
-            where.append(cond + ")")
-            params.extend(cond_params)
-        else:
-            where.append("(title LIKE ? OR IFNULL(description,'') LIKE ? OR IFNULL(tags,'') LIKE ?)")
-            params.extend([like, like, like])
 
     if has_detail is not None:
         where.append("has_detail = ?")
@@ -235,55 +268,68 @@ def list_dramas(
             return {"total": 0, "page": page, "page_size": page_size,
                     "pages": 0, "items": []}
 
-    # 标签筛选（?tag= 可重复，多标签 AND 交集）：与屏蔽过滤、关键词搜索同一口径，
-    # 按"生效标签"判定。未编辑过的剧直接 LIKE 原始 tags 列——引号定界即精确匹配
-    # （"逆袭" 不会误伤 "古代逆袭"）；编辑过的剧原始列已不代表展示内容，从 LIKE
-    # 分支里摘出来按覆盖后标签单独放行（改名去掉的标签筛不到，新加的标签能筛到）。
-    for wanted in clean_wanted_tags(tag):
-        pattern = f'%"{like_escape(wanted)}"%'
-        if edits:
-            hit = [u for u in edited_uids if wanted in edits[u]]
-            cond = (f"((uid NOT IN ({edited_ph}) "
-                    f"AND IFNULL(tags,'') LIKE ? ESCAPE '\\')")
-            cond_params = [*edited_uids, pattern]   # 顺序：uid NOT IN → 再 LIKE
-            if hit:
-                cond += f" OR uid IN ({','.join('?' * len(hit))})"
-                cond_params.extend(hit)
-            where.append(cond + ")")
-            params.extend(cond_params)
-        else:
-            where.append("IFNULL(tags,'') LIKE ? ESCAPE '\\'")
-            params.append(pattern)
-
-    # 屏蔽标签（人工清单 data/user/hidden_tags.json）：带这些标签的剧不进列表。
-    # tags 是 JSON 数组文本，用引号定界做精确匹配（"逆袭" 不会误伤 "古代逆袭"，
-    # 与 q= 搜标签的 LIKE 同一思路）；LIKE 通配符做转义，手工改清单里出现的
-    # %/_/\ 不会被当成通配符。屏蔽清单为空时零开销，不追加任何条件。
-    #
-    # 与标签编辑并存：编辑过的剧原始 tags 已不代表展示内容，屏蔽按"生效标签"
-    # 判定——先把编辑过的剧从 LIKE 分支摘出去，再单独放行生效标签里不含
-    # 屏蔽词的（改名去掉屏蔽词后，剧应当重新出现）。
-    hidden = list(tagblock.read_hidden_tags())
-    if hidden and edits:
-        for blocked_tag in hidden:
-            escaped = like_escape(blocked_tag)
-            allowed = [u for u in edited_uids if blocked_tag not in edits[u]]
-            cond = (f"((uid NOT IN ({edited_ph}) "
-                    f"AND IFNULL(tags,'') NOT LIKE ? ESCAPE '\\')")
-            cond_params = [*edited_uids, f'%"{escaped}"%']
-            if allowed:
-                cond += f" OR uid IN ({','.join('?' * len(allowed))})"
-                cond_params.extend(allowed)
-            where.append(cond + ")")
-            params.extend(cond_params)
-    else:
-        for blocked_tag in hidden:
-            where.append("IFNULL(tags,'') NOT LIKE ? ESCAPE '\\'")
-            params.append(f'%"{like_escape(blocked_tag)}"%')
-
-    where_sql = " AND ".join(where)
-
     with db() as con:
+        # 标签相关条件都在这里拼：tags 住在一张平均 6 KB/行的大表里，任何
+        # `tags LIKE` 都会强制整表扫描（实测 47 ms，连不带 q 的请求都在付），
+        # 索引里有 0.7 MB 的 tagtext 副本，改在小表上扫只要 3 ms。
+        # 挂库只做一次，之后所有条件都按 has_index 拼——不存在「判断时有、
+        # 用时没有」的空窗，也不需要为了回落重拼一遍 WHERE。
+        has_index = search_index.attach(con, app_config.DB_PATH)
+
+        # 标签筛选（?tag= 可重复，多标签 AND 交集）：与屏蔽过滤、关键词搜索同一口径，
+        # 按"生效标签"判定。未编辑过的剧直接 LIKE 原始 tags——引号定界即精确匹配
+        # （"逆袭" 不会误伤 "古代逆袭"）；编辑过的剧原始列已不代表展示内容，从 LIKE
+        # 分支里摘出来按覆盖后标签单独放行（改名去掉的标签筛不到，新加的标签能筛到）。
+        for wanted in clean_wanted_tags(tag):
+            pattern = f'%"{like_escape(wanted)}"%'
+            tags_like = search_index.tags_cond(has_index)
+            if edits:
+                hit = [u for u in edited_uids if wanted in edits[u]]
+                cond = f"((uid NOT IN ({edited_ph}) AND {tags_like})"
+                cond_params = [*edited_uids, pattern]   # 顺序：uid NOT IN → 再 LIKE
+                if hit:
+                    cond += f" OR uid IN ({','.join('?' * len(hit))})"
+                    cond_params.extend(hit)
+                where.append(cond + ")")
+                params.extend(cond_params)
+            else:
+                where.append(tags_like)
+                params.append(pattern)
+
+        # 屏蔽标签（人工清单 data/user/hidden_tags.json）：带这些标签的剧不进列表。
+        # tags 是 JSON 数组文本，用引号定界做精确匹配（"逆袭" 不会误伤 "古代逆袭"，
+        # 与 q= 搜标签的 LIKE 同一思路）；LIKE 通配符做转义，手工改清单里出现的
+        # %/_/\ 不会被当成通配符。屏蔽清单为空时零开销，不追加任何条件。
+        #
+        # 与标签编辑并存：编辑过的剧原始 tags 已不代表展示内容，屏蔽按"生效标签"
+        # 判定——先把编辑过的剧从 LIKE 分支摘出去，再单独放行生效标签里不含
+        # 屏蔽词的（改名去掉屏蔽词后，剧应当重新出现）。
+        hidden = list(tagblock.read_hidden_tags())
+        if hidden and edits:
+            for blocked_tag in hidden:
+                escaped = like_escape(blocked_tag)
+                allowed = [u for u in edited_uids if blocked_tag not in edits[u]]
+                cond = (f"((uid NOT IN ({edited_ph}) "
+                        f"AND {search_index.tags_cond(has_index, negate=True)})")
+                cond_params = [*edited_uids, f'%"{escaped}"%']
+                if allowed:
+                    cond += f" OR uid IN ({','.join('?' * len(allowed))})"
+                    cond_params.extend(allowed)
+                where.append(cond + ")")
+                params.extend(cond_params)
+        else:
+            for blocked_tag in hidden:
+                where.append(search_index.tags_cond(has_index, negate=True))
+                params.append(f'%"{like_escape(blocked_tag)}"%')
+
+        # 关键词条件：标题/简介优先走 FTS5（二字切片，见 search_index.py），
+        # 索引没建好或挂不上就回落到 LIKE——结果一致，只是慢一个量级。
+        if q:
+            _append_q_condition(q, where, params, edits, edited_uids, edited_ph,
+                                has_index)
+
+        where_sql = " AND ".join(where)
+
         if sort == FAV_SORT:
             # 按收藏时间排序：收藏时间在人工文件里，整表取出后在 Python 侧排
             rows = con.execute(
