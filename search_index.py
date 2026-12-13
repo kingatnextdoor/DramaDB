@@ -227,6 +227,28 @@ def _prune(keep: Path) -> None:
             pass
 
 
+def drop_all() -> int:
+    """删掉所有索引文件，返回删掉的个数。**换库之后调用。**
+
+    为什么要显式删，而不是等 `_key` 自然失效：`_key` 是 `(mtime_ns, size)`，
+    换库时如果新库和旧库**大小相同、时间戳又被保留**（`shutil.copy2` 就会
+    保留），key 一模一样，索引不会重建——搜索结果和标签筛选会静默停在旧库上。
+    所以换库的三条路径（投递箱全量、增量、`import_site_data`）都改成
+    `copyfile` 保证 mtime 是「现在」，再在这里兜一刀。
+
+    删不掉的（Windows 上有读句柄正 attach 着）留给 `_prune` 下次清；那时
+    `_key` 已经变了，旧文件不会被当成可用的。
+    """
+    n = 0
+    for p in cache_dir().glob("search-*"):
+        try:
+            p.unlink()
+            n += 1
+        except OSError:
+            pass
+    return n
+
+
 def build(db_path: Path) -> Path:
     """建索引（阻塞）。已有则直接返回。
 

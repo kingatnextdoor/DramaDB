@@ -42,6 +42,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import hotswap
+import search_index
 import xdj_config
 from import_site_data import REQUIRED_TABLES, SUPPORTED_SCHEMA_VERSIONS
 
@@ -418,7 +419,10 @@ def apply(source: Path, *, dry_run: bool = False, force: bool = False,
 
     tmp = db.with_name(db.name + ".delta.tmp")
     try:
-        shutil.copy2(db, tmp)
+        # copyfile 而不是 copy2：copy2 会把活库的 mtime 带到 tmp 上，而搜索索引
+        # 的文件名用 `(mtime_ns, size)` 做版本键。只改几行、大小没变的增量包
+        # 合并后若时间戳没变，索引就不会重建——搜索会静默停在合并前的内容上。
+        shutil.copyfile(db, tmp)
         merged = _merge_into(tmp, pkg, manifest, use_rev=use_rev)
         counts = merged["counts"]
 
@@ -437,6 +441,10 @@ def apply(source: Path, *, dry_run: bool = False, force: bool = False,
                     if attempt == retries - 1:
                         raise
                     time.sleep(0.25)
+
+        # 换库了，索引必然作废：删掉让下一次请求重建（期间搜索回落 LIKE）。
+        # 与上面的 copyfile 双保险——只改几行、大小不变的批次靠 mtime 不可靠。
+        search_index.drop_all()
 
         new_sha = _sha256(db)
         # v2 的 applied_seq 是 applied_batches 里的最高批次，不是本批 seq ——

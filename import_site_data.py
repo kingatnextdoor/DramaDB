@@ -38,6 +38,7 @@ import tomllib
 from datetime import datetime, timezone
 from pathlib import Path
 
+import search_index
 import xdj_config
 
 SCHEMA_VERSION = "2"
@@ -278,7 +279,10 @@ def import_package(source: Path, media_mode: str, with_user: bool,
     print(f"[导入] 版本目录: {version}")
 
     try:
-        shutil.copy2(source / "dramas.db", version / "dramas.db")
+        # copyfile 而不是 copy2：搜索索引的文件名用 `(mtime_ns, size)` 做版本键，
+        # copy2 会把源库的时间戳带进新快照。新旧库大小相同、时间戳又相同时，
+        # 索引会认为"库没变"而继续用旧的——搜索静默停在旧内容上。
+        shutil.copyfile(source / "dramas.db", version / "dramas.db")
 
         links: dict[str, str] = {}
         for rel in ("covers", "videos/wugua"):
@@ -308,6 +312,8 @@ def import_package(source: Path, media_mode: str, with_user: bool,
         if active.exists() or _is_junction(active):
             _rename_with_retry(active, previous)
         _rename_with_retry(version, active)
+        # 快照换了，搜索索引作废（与上面的 copyfile 双保险）
+        search_index.drop_all()
     except Exception:
         # 保留已经准备好的版本目录：切换偶发 WinError 5 时可以手工换名，不必重复制媒体
         print(f"[提示] 版本目录已保留，可手工切换: {version}", file=sys.stderr)

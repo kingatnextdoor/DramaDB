@@ -42,6 +42,7 @@ from pathlib import Path
 import apply_delta
 import hotswap
 import import_site_data
+import search_index
 import xdj_config
 
 DONE = "done"
@@ -239,7 +240,11 @@ def _apply_full(pkg: Path, manifest: dict) -> dict:
 
     new = db.with_name(db.name + ".inbox.new")
     bak = db.with_name(db.name + ".bak")
-    shutil.copy2(src, new)
+    # 用 copyfile 而不是 copy2：copy2 会保留源库的 mtime，而搜索索引的文件名
+    # 用 `(mtime_ns, size)` 做版本键。新旧库大小相同、时间戳又被带过来时，
+    # 索引会认为"库没变"，继续拿旧索引回答——搜索和标签筛选静默停在旧数据上。
+    # 下面换库成功后还会 search_index.drop_all() 再兜一刀。
+    shutil.copyfile(src, new)
     try:
         # 迁移和记账全在 `.inbox.new` 上做完，换上去的就是成品。
         # 这样活库上只有一次 `os.replace`，没有任何写窗口——读方不会
@@ -267,6 +272,10 @@ def _apply_full(pkg: Path, manifest: dict) -> dict:
             os.replace(new, db)
     finally:
         new.unlink(missing_ok=True)
+
+    # 换库了，索引必然作废：删掉让下一次请求重建（约 3 秒，期间搜索回落 LIKE）。
+    # 不依赖 mtime 变化，是上面的 copyfile 之外的第二道保险。
+    search_index.drop_all()
 
     n_covers = apply_delta._copy_covers(pkg, xdj_config.covers_dir())
 
