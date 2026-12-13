@@ -3,6 +3,30 @@
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [Unreleased]
+
+### 新增
+
+- **FTS5 开关**：`[search] fts = false`（或环境变量 `XDJ_SEARCH_FTS=0`）关掉
+  标题/简介的全文检索，搜索回落 `LIKE`——命中完全一致，只是慢 4~30 倍；索引
+  从 65 MB / 建 3 秒降到 3.7 MB / 建 0.4 秒。**`tagtext` 小表不受影响**：它不依赖
+  FTS5，省的是每个列表请求上 `tags LIKE` 对 236 MB 大表的全表扫描（40 ms → 10 ms），
+  跟着 FTS 一起关等于让所有请求都变慢
+- `search_index.fts5_available()`：探测 SQLite 是否编了 FTS5 并记住结果。原先没有
+  这个探测，在没编 FTS5 的机器上每个带 `q` 的请求都会起一个线程去建索引、在建表处
+  失败、被 `kick_background` 吞掉，永远静默重试
+
+### 变更
+
+- 索引文件名带模式：`search-v2-fts-<key>.db` / `search-v2-tags-<key>.db`。
+  `attach()` 只判断「文件在不在」，两种模式共用一个名字会张冠李戴（该有 `docs`
+  的没有 → 查询 `no such table` → 500）。换模式就是换文件，旧的由 `_prune()` 清掉
+- `search_index.attach()` 返回值从 `bool` 改为模式字符串（`"fts"` / `"tags"` /
+  `None`）；`tags_cond()` 仍接受布尔值，旧调用不受影响
+- `attach()` 会校验索引里真有 `docs` / `tagtext`：文件名说了有、实际没有（拷错、
+  旧文件）时降级到 tags 模式，而不是让查询 500
+- `build()` 在 tags 模式下不再读标题和简介，只查 `uid, tags`
+
 ## [0.1.0] — 2026-12-13
 
 首个公开版本：把一份 SQLite 剧库变成能浏览、筛选、收藏的本地网站。零构建、零前端

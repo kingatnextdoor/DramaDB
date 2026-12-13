@@ -232,7 +232,8 @@ def test_prune_keeps_fresh_tmp_but_drops_stale(tmp_path):
 
 def test_index_path_for_missing_source(tmp_path):
     """源库不在了也返回一个确定的名字，不抛异常（启动时库可能还没就位）。"""
-    assert search_index.index_path(tmp_path / "nope.db").name == "search-v2-missing.db"
+    assert (search_index.index_path(tmp_path / "nope.db").name
+            == f"search-v2-{search_index.MODE_FTS}-missing.db")
 
 
 def test_index_path_changes_with_source_mtime(tmp_path):
@@ -254,7 +255,7 @@ def test_attach_without_index_returns_false():
     _drop_index()
     con = sqlite3.connect(f"file:{DB.as_posix()}?mode=ro", uri=True)
     try:
-        assert search_index.attach(con, DB) is False
+        assert search_index.attach(con, DB) is None
     finally:
         con.close()
 
@@ -272,7 +273,7 @@ def test_attach_with_index_works():
     search_index.ensure(DB)
     con = sqlite3.connect(f"file:{DB.as_posix()}?mode=ro", uri=True)
     try:
-        assert search_index.attach(con, DB) is True
+        assert search_index.attach(con, DB) == search_index.MODE_FTS
         rows = con.execute(
             "SELECT uid FROM fts.docs WHERE docs MATCH ?",
             (search_index.match_expr("测试"),)).fetchall()
@@ -296,7 +297,7 @@ def test_attach_with_broken_index_returns_false():
 
     con = sqlite3.connect(f"file:{DB.as_posix()}?mode=ro", uri=True)
     try:
-        assert search_index.attach(con, DB) is False
+        assert search_index.attach(con, DB) is None
     finally:
         con.close()
 
@@ -316,7 +317,7 @@ def test_attach_survives_unwritable_cache_dir(tmp_path, monkeypatch):
 
     con = sqlite3.connect(f"file:{DB.as_posix()}?mode=ro", uri=True)
     try:
-        assert search_index.attach(con, DB) is False
+        assert search_index.attach(con, DB) is None
     finally:
         con.close()
 
@@ -496,7 +497,7 @@ def test_q_results_identical_with_and_without_index():
 
 def test_q_uses_fts_when_index_ready(monkeypatch):
     search_index.ensure(DB)
-    used: list[bool] = []
+    used: list = []
     real = search_index.attach
 
     def spy(con, db_path):
@@ -506,7 +507,7 @@ def test_q_uses_fts_when_index_ready(monkeypatch):
 
     monkeypatch.setattr(search_index, "attach", spy)
     assert _uids(q="测试")
-    assert used == [True], "索引就绪时不该回落 LIKE"
+    assert used == [search_index.MODE_FTS], "索引就绪时不该回落 LIKE"
 
 
 def test_q_falls_back_to_like_without_index(monkeypatch):

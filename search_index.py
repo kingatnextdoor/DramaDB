@@ -45,8 +45,26 @@
 旧文件在下次构建时清掉。删掉整个 `data/cache/` 也不会坏，下次启动重建（约 3 秒）。
 文件名带 schema 版本号：表结构变了就换名字，不会拿旧索引当新索引用。
 
-索引没准备好时（首次启动、刚热同步完）`attach()` 返回 False，调用方回落到
+索引没准备好时（首次启动、刚热同步完）`attach()` 返回 None，调用方回落到
 `LIKE`——慢一点，但结果一样，不会出现「搜不到」。
+
+能不能关掉 FTS5
+---------------
+能，`[search] fts = false` 或 `XDJ_SEARCH_FTS=0`（见 `xdj_config.search_fts`）。
+但**不能简单地把整个索引关掉**：`tagtext` 不依赖 FTS5，它省的是每个列表请求
+的 `tags LIKE` 全表扫描，关掉等于让所有请求都变慢。所以这里有两种模式，
+**写进索引文件名**：
+
+    search-v2-fts-<key>.db     docs（FTS5）+ tagtext      65 MB / 建 3 s
+    search-v2-tags-<key>.db    只有 tagtext               3.7 MB / 建 0.4 s
+
+文件名带模式不是洁癖：`attach()` 只判断「文件在不在」，若两种模式共用文件名，
+切开关后会拿旧索引当新索引用（该有 docs 的没有、该没有的又有），查询直接
+`no such table`。换模式就是换文件名，旧的由 `_prune()` 清掉，不会两份并存。
+
+SQLite 没编 FTS5 的机器上 `fts5_available()` 探测一次就降级到 tags 模式——
+原先没有这个探测，每个请求都会起一个线程去建索引、在建表处失败、被
+`kick_background` 吞掉，永远静默重试。
 """
 from __future__ import annotations
 
@@ -70,6 +88,39 @@ _STALE_TMP_SECONDS = 3600
 
 # 表结构版本：改了建表语句就 +1，旧索引文件自然不会被当成新的用
 _SCHEMA = 2
+
+# 索引里放什么：由 `xdj_config.search_fts()` 和 FTS5 是否可用共同决定。
+# 模式进文件名，切开关时不会把旧索引当成新索引用（见模块文档）。
+MODE_FTS = "fts"      # docs（FTS5 二字切片）+ tagtext
+MODE_TAGS = "tags"    # 只有 tagtext：搜索回落 LIKE，列表的 tags LIKE 仍走小表
+
+_FTS5_OK: bool | None = None
+
+
+def fts5_available() -> bool:
+    """当前 SQLite 是否编了 FTS5。探一次记住。
+
+    没有 FTS5 时 `CREATE VIRTUAL TABLE ... USING fts5` 会抛异常，原先没人接住，
+    于是每个带 q 的请求都会重新起一个建索引线程、重新失败一次。
+    """
+    global _FTS5_OK
+    if _FTS5_OK is None:
+        con = sqlite3.connect(":memory:")
+        try:
+            con.execute("CREATE VIRTUAL TABLE _probe USING fts5(a)")
+            _FTS5_OK = True
+        except sqlite3.Error:
+            _FTS5_OK = False
+        finally:
+            con.close()
+    return _FTS5_OK
+
+
+def mode() -> str:
+    """本次生效的索引模式。配置关掉、或 SQLite 没编 FTS5，都退到 tags。"""
+    if xdj_config.search_fts() and fts5_available():
+        return MODE_FTS
+    return MODE_TAGS
 
 
 def cache_dir() -> Path:
@@ -141,7 +192,8 @@ def _key(db_path: Path) -> str:
 
 
 def index_path(db_path: Path) -> Path:
-    return cache_dir() / f"search-v{_SCHEMA}-{_key(db_path)}.db"
+    """当前模式对应的索引文件。模式进名字：换模式就是换文件，不会张冠李戴。"""
+    return cache_dir() / f"search-v{_SCHEMA}-{mode()}-{_key(db_path)}.db"
 
 
 def is_ready(db_path: Path) -> bool:
@@ -154,6 +206,10 @@ def _prune(keep: Path) -> None:
 
     顺带清「建到一半进程被杀」留下的 `.tmp`：只有超过一小时的才删——正在写的
     那份不能被别人顺手删掉（多进程/多实例同时跑时会有这种情况）。
+
+    也会清掉**另一种模式**的索引（`fts` ↔ `tags`）：用户改了开关就是不要那份了，
+    留着白占 65 MB。正在被读的那份删不掉（Windows 文件占用），`unlink` 的
+    `OSError` 会咽掉，下次启动再清。
     """
     now = time.time()
     for p in cache_dir().glob("search-*"):
@@ -175,26 +231,34 @@ def build(db_path: Path) -> Path:
     """建索引（阻塞）。已有则直接返回。
 
     先写 `.tmp` 再 `os.replace`：中途崩掉不会留下一个半截索引被当成可用。
+    建哪些表由 `mode()` 决定——tags 模式不建 `docs`，也就不用读标题和简介，
+    39k 行从 3 秒降到 0.4 秒。
     """
     target = index_path(db_path)
     if target.is_file():
         return target
 
+    m = mode()
     tmp = target.with_suffix(".tmp")
     tmp.unlink(missing_ok=True)
     con = sqlite3.connect(tmp)
     try:
-        con.execute(
-            "CREATE VIRTUAL TABLE docs USING fts5(uid UNINDEXED, text, "
-            "tokenize='unicode61')")
+        if m == MODE_FTS:
+            con.execute(
+                "CREATE VIRTUAL TABLE docs USING fts5(uid UNINDEXED, text, "
+                "tokenize='unicode61')")
         # tags 的副本：只为了让 tags LIKE 不必扫 247 MB 的大表（见模块文档）
         con.execute("CREATE TABLE tagtext (uid TEXT PRIMARY KEY, tags TEXT NOT NULL)")
         con.execute("CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT)")
         src = sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True)
         try:
-            cur = src.execute(
-                "SELECT uid, title, IFNULL(description,''), IFNULL(tags,'') "
-                "FROM dramas")
+            if m == MODE_FTS:
+                cur = src.execute(
+                    "SELECT uid, title, IFNULL(description,''), IFNULL(tags,'') "
+                    "FROM dramas")
+            else:
+                # 只建 tagtext 时不必把 236 MB 的标题和简介读出来
+                cur = src.execute("SELECT uid, IFNULL(tags,'') FROM dramas")
             batch: list[tuple[str, str]] = []
             tags_batch: list[tuple[str, str]] = []
             n = 0
@@ -202,15 +266,19 @@ def build(db_path: Path) -> Path:
                 rows = cur.fetchmany(_BATCH)
                 if not rows:
                     break
-                for uid, title, desc, tags in rows:
-                    # 标题与简介用空格隔开：切片按非字母数字断开，所以不会
-                    # 在两者交界处拼出跨字段的假片段
-                    batch.append((uid, " ".join(bigrams(f"{title or ''} {desc}"))))
-                    tags_batch.append((uid, tags))
-                con.executemany("INSERT INTO docs VALUES (?,?)", batch)
+                if m == MODE_FTS:
+                    for uid, title, desc, tags in rows:
+                        # 标题与简介用空格隔开：切片按非字母数字断开，所以不会
+                        # 在两者交界处拼出跨字段的假片段
+                        batch.append(
+                            (uid, " ".join(bigrams(f"{title or ''} {desc}"))))
+                        tags_batch.append((uid, tags))
+                    con.executemany("INSERT INTO docs VALUES (?,?)", batch)
+                else:
+                    tags_batch.extend((uid, tags) for uid, tags in rows)
                 con.executemany("INSERT INTO tagtext VALUES (?,?)", tags_batch)
                 con.commit()
-                n += len(batch)
+                n += len(rows)
                 batch.clear()
                 tags_batch.clear()
         finally:
@@ -221,11 +289,13 @@ def build(db_path: Path) -> Path:
             ("source_mtime_ns", str(st.st_mtime_ns)),
             ("source_size", str(st.st_size)),
             ("rows", str(n)),
+            ("mode", m),
             ("built_at", datetime.now(timezone.utc).isoformat(timespec="seconds")),
         ])
         con.commit()
-        con.execute("INSERT INTO docs(docs) VALUES('optimize')")
-        con.commit()
+        if m == MODE_FTS:
+            con.execute("INSERT INTO docs(docs) VALUES('optimize')")
+            con.commit()
     except BaseException:
         con.close()
         tmp.unlink(missing_ok=True)
@@ -246,7 +316,8 @@ def kick_background(db_path: Path) -> None:
     """索引缺失时后台建一份，别挡住请求。"""
     if is_ready(db_path):
         return
-    key = _key(db_path)
+    # key 带模式：运行中改了开关，两个模式的构建不能互相挡
+    key = f"{mode()}:{_key(db_path)}"
     with _LOCK:
         if key in _BUILDING:
             return
@@ -274,21 +345,23 @@ def subquery(db_path: Path) -> str | None:
 
     只判断「索引在不在」，不碰连接——`where` 子句在打开连接之前就拼好了。
     真正挂库用 `attach(con)`，紧跟在 `with db() as con:` 之后调用。
+    tags 模式下没有 `docs` 表，这里必须返回 None（标签仍可走 `tagtext`）。
     """
-    if not index_path(db_path).is_file():
+    if mode() != MODE_FTS or not index_path(db_path).is_file():
         kick_background(db_path)
         return None
     return "SELECT uid FROM fts.docs WHERE docs MATCH ?"
 
 
-def tags_cond(has_index: bool, negate: bool = False) -> str:
+def tags_cond(has_index: "str | bool | None", negate: bool = False) -> str:
     """`tags` 上的 LIKE / NOT LIKE 条件（占位符始终 1 个，参数是 LIKE 模式）。
 
-    `has_index` 为假时退回原表的 `tags` 列——结果一样，只是慢十几倍。
+    参数通常是 `attach()` 的返回值（`"fts"` / `"tags"`），也接受旧的布尔值。
+    假值（None / False）时退回原表的 `tags` 列——结果一样，只是慢十几倍。
 
     为什么值得单开一张小表：`dramas` 平均 6 KB/行，`tags LIKE` 一出现，SQLite 就得
-    把 38,957 行整行读一遍（实测 47 ms），连「不带关键词、只是屏蔽标签」的请求都
-    在付这个钱。`tagtext` 里只有 uid 和 tags（0.7 MB），扫一遍 3 ms。
+    把 39,163 行整行读一遍（实测 40 ms），连「不带关键词、只是屏蔽标签」的请求都
+    在付这个钱。`tagtext` 里只有 uid 和 tags（3.7 MB），扫一遍 10 ms。
     """
     if not has_index:
         return ("IFNULL(tags,'') NOT LIKE ? ESCAPE '\\'" if negate
@@ -297,24 +370,42 @@ def tags_cond(has_index: bool, negate: bool = False) -> str:
     return f"uid {'NOT IN' if negate else 'IN'} ({inner})"
 
 
-def attach(con: sqlite3.Connection, db_path: Path) -> bool:
-    """把索引挂到 `fts` 上。返回 False 表示调用方必须回落到 LIKE。"""
+def attach(con: sqlite3.Connection, db_path: Path) -> str | None:
+    """把索引挂到 `fts` 上，返回**实际可用**的模式（`"fts"` / `"tags"`）。
+
+    返回 None 表示调用方必须整体回落到 LIKE（索引不在、挂不上、或内容与模式不符）。
+
+    为什么还要校验一遍表在不在：`attach()` 只认文件路径，而文件名里的模式说明
+    不了文件里真有什么——手工拷错、或者旧版本留下的同名文件都能骗过它。查一次
+    `LIMIT 1` 的代价是几十微秒，换掉一次 500。
+    """
     path = index_path(db_path)
     if not path.is_file():
         kick_background(db_path)     # 顺手在后台建，下次搜索就能用上
-        return False
+        return None
     try:
         con.execute("ATTACH DATABASE ? AS fts",
                     (f"file:{path.as_posix()}?mode=ro",))
-        return True
     except sqlite3.Error:
-        return False
+        return None
+
+    m = mode()
+    if m == MODE_FTS:
+        try:
+            con.execute("SELECT 1 FROM fts.docs LIMIT 1").fetchone()
+        except sqlite3.Error:
+            m = MODE_TAGS        # 文件里没有 docs：搜索回落 LIKE，标签仍可用
+    try:
+        con.execute("SELECT 1 FROM fts.tagtext LIMIT 1").fetchone()
+    except sqlite3.Error:
+        return None
+    return m
 
 
 def search(db_path: Path, term: str, limit: int = 0) -> list[str] | None:
     """直接拿命中 uid（调试与测试用；接口走 attach + 子查询）。"""
     expr = match_expr(term)
-    if expr is None or not is_ready(db_path):
+    if expr is None or mode() != MODE_FTS or not is_ready(db_path):
         return None
     con = sqlite3.connect(f"file:{index_path(db_path).as_posix()}?mode=ro", uri=True)
     try:

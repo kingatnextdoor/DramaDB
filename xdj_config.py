@@ -38,6 +38,7 @@ ENV_DRAMAS_DB = "XDJ_DRAMAS_DB"
 ENV_ED2K_DB = "XDJ_ED2K_DB"
 ENV_WUGUA_KEY = "XDJ_WUGUA_KEY"
 ENV_GISCUS_PREFIX = "XDJ_GISCUS_"
+ENV_SEARCH_FTS = "XDJ_SEARCH_FTS"
 # 评论区字段（与 giscus.py 的 settings() 返回键一一对应）
 GISCUS_FIELDS = ("repo", "repo_id", "category", "category_id",
                  "theme", "lang", "mapping")
@@ -191,6 +192,28 @@ def wugua_clash() -> str:
         return env
     return str(_read_toml(config_file()).get("wugua_clash")
                or "http://127.0.0.1:7897").strip()
+
+
+def search_fts() -> bool:
+    """标题/简介的 FTS5 全文检索开关，**默认开**。
+
+    `[search] fts = false`，或环境变量 `XDJ_SEARCH_FTS=0`。关掉后搜索回落
+    `LIKE`：结果一模一样，只是慢 4~30 倍；索引文件从 65 MB 降到 3.7 MB。
+
+    注意关掉 FTS **不等于关掉索引**：`tagtext` 小表照建，它不依赖 FTS5，省的是
+    每个列表请求上 `tags LIKE` 对 236 MB 大表的全表扫描（40 ms → 10 ms），
+    连不带关键词的请求都在付这笔钱。
+
+    SQLite 没编 FTS5 时不需要在这里配置，`search_index` 会自己探测并降级。
+    """
+    raw = os.environ.get(ENV_SEARCH_FTS, "").strip()
+    if not raw:
+        section = _read_toml(config_file()).get("search")
+        section = section if isinstance(section, dict) else {}
+        raw = section.get("fts", True)
+    if isinstance(raw, bool):
+        return raw
+    return str(raw).strip().lower() not in ("0", "false", "no", "off", "")
 
 
 def giscus_config() -> dict:

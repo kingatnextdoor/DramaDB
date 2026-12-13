@@ -15,6 +15,17 @@
 # ---- 可选：ED2K 库放到别的磁盘（默认 data/user/ed2k.sqlite3）----
 # ed2k_db = "D:/xdj/ed2k.sqlite3"
 
+# ---- 全文检索（FTS5）：默认打开，不写这段也能用 ----
+# 标题/简介走 FTS5 二字切片索引，搜索比 LIKE 快 4~30 倍。索引是派生物，放在
+# data/cache/search/，删掉会自动重建（39k 部约 3 秒、65 MB）。
+#
+# 关掉它：搜索回落 LIKE，结果完全一样，只是慢；索引降到 3.7 MB、建 0.4 秒。
+# 注意 tagtext 小表**不受这个开关影响**——它不依赖 FTS5，省的是每个列表请求上
+# `tags LIKE` 对 236 MB 大表的全表扫描，关掉等于让所有请求都变慢。
+#
+# [search]
+# fts = false
+
 # ---- 评论区（giscus）：默认打开，不写这段也能用 ----
 # 内置默认值就是本项目的讨论仓库：
 #   repo = "kingatnextdoor/comments"
@@ -43,6 +54,7 @@
 #   XDJ_IMPORT_SOURCE   import_site_data.py 的默认输入包目录
 #   XDJ_GISCUS_REPO / _REPO_ID / _CATEGORY / _CATEGORY_ID / _THEME / _LANG / _MAPPING
 #   XDJ_GISCUS_ENABLED  设为 0/false 关闭评论区
+#   XDJ_SEARCH_FTS      设为 0/false 关闭标题/简介的 FTS5 检索
 #
 # ---- 不推荐使用的覆盖项 ----
 # covers_dir / videos_dir / dramas_db 及对应的 XDJ_COVERS_DIR / XDJ_VIDEOS_DIR /

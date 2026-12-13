@@ -190,7 +190,7 @@ def _apply_only_filters(only: str, where: list, params: list) -> dict | None:
 
 def _append_q_condition(q: str, where: list[str], params: list,
                         edits: dict, edited_uids: list[str],
-                        edited_ph: str, has_index: bool) -> None:
+                        edited_ph: str, idx_mode: str | None) -> None:
     """拼关键词条件：标题 / 简介走 FTS5，标签走 LIKE。
 
     标签为什么不进 FTS：人工改过的标签（`tag_edits.json`）在库里还是旧值，混进
@@ -198,24 +198,26 @@ def _append_q_condition(q: str, where: list[str], params: list,
     LIKE——那会强制全表扫描（47 ms），把 FTS 省下的简介扫描全吃掉。所以标签的
     LIKE 跑在索引里的 `tagtext` 小表上（见 `search_index.tags_cond`）。
 
-    索引不可用（首次启动、刚热同步完、切了库）时整体回落 LIKE，结果完全一致。
+    `idx_mode` 是 `search_index.attach()` 的返回值：`"fts"` 才走 `MATCH`，
+    `"tags"` 或 None 都回落 LIKE（结果完全一致）。
     """
     like = f"%{q}%"
     conds: list[str] = []
 
-    expr = search_index.match_expr(q) if has_index else None
+    expr = (search_index.match_expr(q)
+            if idx_mode == search_index.MODE_FTS else None)
     if expr:
         conds.append("uid IN (SELECT uid FROM fts.docs WHERE docs MATCH ?)")
         params.append(expr)
     else:
-        # 单字查询（"剧"）切不出二字片段，只能 LIKE
+        # 单字查询（"剧"）切不出二字片段，只能 LIKE；`fts = false` 也是这条路
         conds.append("title LIKE ?")
         params.append(like)
         conds.append("IFNULL(description,'') LIKE ?")
         params.append(like)
 
     # 标签要不要走小表，取决于上面有没有省掉全表扫描：切不出片段时标题/简介
-    # 的 LIKE 已经把 38,957 行整行读了一遍，这时再去小表查一遍反而更慢
+    # 的 LIKE 已经把 39,163 行整行读了一遍，这时再去小表查一遍反而更慢
     # （实测 155 ms vs 132 ms —— 多建一次临时索引，换不来任何扫描量的减少）。
     tags_small = bool(expr)
 
@@ -283,11 +285,12 @@ def list_dramas(
 
     with db() as con:
         # 标签相关条件都在这里拼：tags 住在一张平均 6 KB/行的大表里，任何
-        # `tags LIKE` 都会强制整表扫描（实测 47 ms，连不带 q 的请求都在付），
-        # 索引里有 0.7 MB 的 tagtext 副本，改在小表上扫只要 3 ms。
-        # 挂库只做一次，之后所有条件都按 has_index 拼——不存在「判断时有、
+        # `tags LIKE` 都会强制整表扫描（实测 40 ms，连不带 q 的请求都在付），
+        # 索引里有 3.7 MB 的 tagtext 副本，改在小表上扫只要 10 ms。
+        # 挂库只做一次，之后所有条件都按 idx_mode 拼——不存在「判断时有、
         # 用时没有」的空窗，也不需要为了回落重拼一遍 WHERE。
-        has_index = search_index.attach(con, app_config.DB_PATH)
+        # 返回 "fts"（docs + tagtext）/ "tags"（只有 tagtext）/ None（没索引）。
+        idx_mode = search_index.attach(con, app_config.DB_PATH)
 
         # 标签筛选（?tag= 可重复，多标签 AND 交集）：与屏蔽过滤、关键词搜索同一口径，
         # 按"生效标签"判定。未编辑过的剧直接 LIKE 原始 tags——引号定界即精确匹配
@@ -295,7 +298,7 @@ def list_dramas(
         # 分支里摘出来按覆盖后标签单独放行（改名去掉的标签筛不到，新加的标签能筛到）。
         for wanted in clean_wanted_tags(tag):
             pattern = f'%"{like_escape(wanted)}"%'
-            tags_like = search_index.tags_cond(has_index)
+            tags_like = search_index.tags_cond(idx_mode)
             if edits:
                 hit = [u for u in edited_uids if wanted in edits[u]]
                 cond = f"((uid NOT IN ({edited_ph}) AND {tags_like})"
@@ -323,7 +326,7 @@ def list_dramas(
                 escaped = like_escape(blocked_tag)
                 allowed = [u for u in edited_uids if blocked_tag not in edits[u]]
                 cond = (f"((uid NOT IN ({edited_ph}) "
-                        f"AND {search_index.tags_cond(has_index, negate=True)})")
+                        f"AND {search_index.tags_cond(idx_mode, negate=True)})")
                 cond_params = [*edited_uids, f'%"{escaped}"%']
                 if allowed:
                     cond += f" OR uid IN ({','.join('?' * len(allowed))})"
@@ -332,14 +335,14 @@ def list_dramas(
                 params.extend(cond_params)
         else:
             for blocked_tag in hidden:
-                where.append(search_index.tags_cond(has_index, negate=True))
+                where.append(search_index.tags_cond(idx_mode, negate=True))
                 params.append(f'%"{like_escape(blocked_tag)}"%')
 
         # 关键词条件：标题/简介优先走 FTS5（二字切片，见 search_index.py），
         # 索引没建好或挂不上就回落到 LIKE——结果一致，只是慢一个量级。
         if q:
             _append_q_condition(q, where, params, edits, edited_uids, edited_ph,
-                                has_index)
+                                idx_mode)
 
         where_sql = " AND ".join(where)
 
