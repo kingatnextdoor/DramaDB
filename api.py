@@ -110,8 +110,15 @@ async def lifespan(_app: FastAPI):
     kick_ed2k_rebuild()
     threading.Thread(target=comments.comment_key_for, args=("",), daemon=True,
                      name="comment-key-prewarm").start()
-    # 全文检索索引是派生物，39k 行要 3 秒左右；放后台建，建好之前搜索走 LIKE
-    search_index.kick_background(app_config.DB_PATH)
+    # 全文检索索引是派生物，39k 行要 1.5 秒左右；放后台建，建好之前搜索走 LIKE。
+    #
+    # 延迟 3 秒再开始：建索引那 1.5 秒是纯 Python 切片 + FTS5 插入，一直占着
+    # GIL，正好和用户打开首页的几个请求撞在一起（实测首次 /api/dramas 从
+    # 150 ms 涨到 1.2 秒）。晚几秒建，首屏就完全不受影响；用户真在 3 秒内
+    # 就搜索，subquery() 里的 kick_background 会立刻补上。
+    threading.Timer(
+        3.0, search_index.kick_background, args=(app_config.DB_PATH,)
+    ).start()
     root = get_local_repo().media_dir
     if root and Path(root).is_dir():
         local_media_routes.start_scan(root)

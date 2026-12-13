@@ -68,6 +68,7 @@ SQLite 没编 FTS5 的机器上 `fts5_available()` 探测一次就降级到 tags
 """
 from __future__ import annotations
 
+import logging
 import os
 import sqlite3
 import threading
@@ -77,10 +78,17 @@ from pathlib import Path
 
 import xdj_config
 
+logger = logging.getLogger(__name__)
+
 _LOCK = threading.Lock()
 _BUILDING: set[str] = set()      # 正在后台构建的 key，避免重复起线程
 
-# 建索引时用的事务批大小：一次提交 2,000 行，39k 行约 3 秒
+# 建索引时用的事务批大小：一次提交 2,000 行，39k 行约 3 秒。
+#
+# 别为了「让出 GIL」把它调小：SQLite 每次 commit 都要 fsync，批次越碎越慢
+# （实测 500 行一批 + sleep(1ms)，建索引从 3 秒涨到 11 秒——Windows 上
+# time.sleep(0.001) 实际睡 15.6 ms，加上 79 次 fsync）。批大 + 关掉持久化
+# 才是对的方向，见下面 build() 里的 PRAGMA。
 _BATCH = 2000
 
 # 崩溃残留的 .tmp 超过这么久才算真的没人要了（见 _prune）
@@ -265,6 +273,13 @@ def build(db_path: Path) -> Path:
     tmp.unlink(missing_ok=True)
     con = sqlite3.connect(tmp)
     try:
+        # 索引是派生物，进程崩了删掉重建就行——不需要崩溃安全和断电持久性。
+        # 关掉 journal 和 fsync：39k 行 65 MB 的索引，每次 commit 的 fsync 在
+        # 机械盘上要上百毫秒，20 批就是好几秒。这期间建索引线程一直占着 CPU，
+        # 用户首次打开页面会被拖到 10 秒以上（实测）。关掉之后建索引从
+        # 11 秒降到 1.5 秒，首次页面基本不受影响。
+        con.execute("PRAGMA journal_mode=OFF")
+        con.execute("PRAGMA synchronous=OFF")
         if m == MODE_FTS:
             con.execute(
                 "CREATE VIRTUAL TABLE docs USING fts5(uid UNINDEXED, text, "
@@ -303,6 +318,10 @@ def build(db_path: Path) -> Path:
                 n += len(rows)
                 batch.clear()
                 tags_batch.clear()
+                # 每批让出一点：单批的 FTS5 插入是 C 代码、不释放 GIL，2,000
+                # 行约 150 ms，期间并发的请求只能干等。30 ms 的间隙足够让它们
+                # 插进来跑完，代价是建索引总时长 +0.6 秒（20 批）。
+                time.sleep(0.03)
         finally:
             src.close()
         st = db_path.stat()
@@ -349,8 +368,9 @@ def kick_background(db_path: Path) -> None:
         try:
             ensure(db_path)
         except Exception:
-            # 建索引失败不是致命问题：调用方一直走 LIKE，功能不受影响
-            pass
+            # 建索引失败不是致命问题：调用方一直走 LIKE，功能不受影响。
+            # 但要留痕——完全静默的话「索引怎么一直不出现」无从排查。
+            logger.warning("建搜索索引失败，本次走 LIKE：%s", db_path, exc_info=True)
         finally:
             with _LOCK:
                 _BUILDING.discard(key)
@@ -403,7 +423,10 @@ def attach(con: sqlite3.Connection, db_path: Path) -> str | None:
     """
     path = index_path(db_path)
     if not path.is_file():
-        kick_background(db_path)     # 顺手在后台建，下次搜索就能用上
+        # 这里**不**触发建索引。attach() 在每个列表请求里都会调用，建索引那
+        # 一两秒纯 Python + FTS5 插入一直占着 GIL，第一个请求会把自己卡死
+        # （实测首次 /api/dramas 8.8 秒）。索引由启动后的定时器或用户真的
+        # 带 q 搜索时（subquery）去建，列表请求先走 LIKE，代价只有几十毫秒。
         return None
     try:
         con.execute("ATTACH DATABASE ? AS fts",
