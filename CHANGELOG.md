@@ -3,7 +3,7 @@
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
-## [Unreleased]
+## [0.2.0] — 2026-12-14
 
 ### 新增
 
@@ -38,6 +38,21 @@
 - 三条路径的复制统一改用 `copyfile`，mtime 一定是「现在」，不再依赖「后面
   碰巧有写入」；换库/换快照后显式 `search_index.drop_all()`，索引立刻作废、
   下次请求重建，同时释放 65 MB
+- **首次打开页面要等 3~10 秒**（39k 部的正式库实测 8.8 秒）。慢的不是查询，
+  是建索引把 CPU 饿死了：`bigrams()` 是纯 Python 切片，FTS5 的 `INSERT` 又是
+  不释放 GIL 的 C 代码，这期间并发的请求线程完全拿不到 CPU。四处改动：
+  - `attach()` 不再触发建索引。它在每个列表请求里都调用，索引不在就立刻起
+    线程，第一个请求把自己卡死——这是 8.8 秒的主因。列表请求先走 `LIKE`，
+    代价只有几十毫秒
+  - 启动后延迟 3 秒再建（`threading.Timer`），首屏那几个请求先跑完；3 秒内
+    就搜索的话 `subquery()` 会立刻补上
+  - 索引库 `PRAGMA journal_mode=OFF` + `synchronous=OFF`。它是派生物，崩了
+    删掉重建即可，不需要崩溃安全；原来每批 commit 都 fsync，机械盘上每次上
+    百毫秒。建索引 3s → 1.5s
+  - 每批 2,000 行之后 `sleep(0.03)` 让出 GIL，代价是建索引总时长 +0.6 秒
+  - 实测：首次 `/api/dramas` 8,830 ms → 154 ms；`/api/tags` 596 ms → 377~536 ms
+- 建索引失败不再 `except Exception: pass` 静默吞掉，改 `logger.warning`——
+  否则「索引怎么一直不出现」无从排查
 
 ## [0.1.0] — 2026-12-13
 
@@ -192,4 +207,5 @@
 - 回退只能退一步：手工跑 `import_site_data.py` 时留 `previous/` 一份，走投递箱
   换库时留 `dramas.db.bak` 一份
 
+[0.2.0]: https://github.com/kingatnextdoor/DramaDB/releases/tag/v0.2.0
 [0.1.0]: https://github.com/kingatnextdoor/DramaDB/releases/tag/v0.1.0
